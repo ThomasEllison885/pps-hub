@@ -111,6 +111,8 @@ Do not delete these. An old job should still show the person who did it.
   if they should move. Do not blank an owner that has not been
   reassigned.
 - Ask PPS answers they wrote.
+- Their past proposals, readable by the team: put them in `FORMER_STAFF`
+  (see Rachel Farler below).
 - In the proposal tool, their row in `CONSULTANTS`, `ALL_CONSULTANTS`,
   and `CONSULTANT_KEY_MAP`, and their headshot file. A PPM read and an
   old proposal still need the name, phone, email, and photo. The
@@ -155,6 +157,12 @@ feed and adoption view. It grants nothing. `resolve_for()` returns None for
 anyone off `USERS`. Office Ops `_SALES_REP_ALIASES` and QuickBooks matching
 keep her name for past invoices; QuickBooks sales under her name count in
 the company total and not on a per-person line.
+
+**Her history:** add the person to `FORMER_STAFF` in `app.py`. Without it,
+taking someone off `CONSULTANTS` hides their past proposals from everyone
+but Thomas, because the read paths used the live consultant list. With it,
+their book stays readable everywhere it was, they stay a filter on All
+Proposals, and their admin member page still opens. It is not a login.
 
 Proposal tool: see that repo's `CLAUDE.md` entry for the same date.
 

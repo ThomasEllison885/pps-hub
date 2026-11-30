@@ -652,6 +652,32 @@ CONSULTANTS = {
     'harrison_hollon': 'Harrison Hollon',
 }
 
+# People who have left but whose work stays readable (Thomas, 2026-11-30:
+# "Keep her history and past proposals"). NOT a login: nothing here is in
+# USERS, so they cannot sign in or open a board, and they are not a choice
+# on any form. What this list does:
+#
+#   * Their past proposals stay visible to everyone who could see them
+#     before: dashboard recents, My Proposals, opening and downloading an
+#     old proposal (`get_proposal_history_access`). Taking a consultant off
+#     CONSULTANTS used to hide their whole book from PMs, because that one
+#     list meant both "is a consultant now" and "whose proposals can you
+#     read". It now only means the first.
+#   * They stay a filter on Admin → All Proposals.
+#   * /admin/member/<key> still opens their history page for Thomas.
+FORMER_STAFF = {
+    'rachel_farler': {
+        'display': 'Rachel Farler',
+        'role': 'consultant',
+        'title': 'Property Solutions Consultant (former)',
+        'email': 'Rachel@purepropsolutions.com',
+        'left': '2026-11-30',
+    },
+}
+FORMER_CONSULTANTS = {
+    k: v['display'] for k, v in FORMER_STAFF.items() if v.get('role') == 'consultant'
+}
+
 # ── DATABASE ────────────────────────────────────────────────────────────────────
 
 def _database_url():
@@ -1830,11 +1856,21 @@ def get_user_proposal_access(user_key):
     return list(CONSULTANTS.keys())
 
 
+def get_proposal_history_access(user_key):
+    """Consultant books this user may READ: current consultants plus former
+    ones (FORMER_CONSULTANTS). Use this for history, never for choices: the
+    live list for anything that offers a consultant is get_user_proposal_access."""
+    access = get_user_proposal_access(user_key)
+    if not access:
+        return []
+    return access + [k for k in FORMER_CONSULTANTS if k not in access]
+
+
 def user_can_access_consultant_proposals(user_key, consultant_key):
     """True if this user may view/prefill proposals for that consultant's book."""
     if not user_key or not consultant_key:
         return False
-    return consultant_key in get_user_proposal_access(user_key)
+    return consultant_key in get_proposal_history_access(user_key)
 
 
 def get_recent_proposals(user_key, limit=5):
@@ -1844,7 +1880,7 @@ def get_recent_proposals(user_key, limit=5):
         if not conn:
             return []
         cur = conn.cursor(cursor_factory=RealDictCursor)
-        access = get_user_proposal_access(user_key)
+        access = get_proposal_history_access(user_key)
         if access:
             cur.execute('''
                 SELECT * FROM proposal_log
@@ -6542,7 +6578,8 @@ def clear_my_profile():
 def admin_member(user_key):
     if session.get('role') != 'admin':
         return redirect(url_for('login'))
-    user_def = USERS.get(user_key)
+    # Former staff keep a history page (FORMER_STAFF); they still cannot log in.
+    user_def = USERS.get(user_key) or FORMER_STAFF.get(user_key)
     if not user_def:
         return redirect(url_for('admin'))
     proposals, ppms, subscopes, feedback_items = [], [], [], []
@@ -6793,7 +6830,7 @@ def my_proposals():
 
     rows = []
     stats = {'total': 0, 'last_30': 0, 'with_file': 0, 'mine': 0, 'listed': 0}
-    access = get_user_proposal_access(user_key)
+    access = get_proposal_history_access(user_key)
     # Cap list size so PM "all" access (Trey) cannot hang the page / browser
     list_limit = 300
     try:
@@ -7050,7 +7087,7 @@ def admin_proposals():
     return render_template('admin_proposals.html',
                            rows=rows, counts=counts,
                            consultant_filter=consultant_filter,
-                           consultants=CONSULTANTS)
+                           consultants={**CONSULTANTS, **FORMER_CONSULTANTS})
 
 
 @app.route('/admin/stats')
