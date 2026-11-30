@@ -133,6 +133,31 @@ The switcher is Andy Potts, Adam Cupito, Rachel Farler, Harrison Hollon.
 His board starts empty. Tony's rows are not on it. He is still off
 proposal-number initials, aliases, team dates, and phone.
 
+### Rachel Farler, removed 2026-11-30
+
+Full removal, with one change from Tony's: **her pipeline board stays
+open.** Thomas kept it for Andy Baur, her PM. The rows stay under
+`rachel_farler` (moving them would rewrite history and the backups), the
+key stays in `BOARD_CONSULTANTS`, and `pipeline_board.DEPARTED_BOARD_OWNER`
+makes it read as Andy Baur's board: labelled "Andy Baur", his default from a
+bare `/pipeline-board`, new pipeline numbers `AB`. Her `RF` numbers stay.
+
+Off: `USERS`, `RETIRED_USER_KEYS` (her `hub_users` row is deleted on boot),
+`PROPOSAL_NUMBER_INITIALS`, Hub `CONSULTANTS`, `TEAM_DATES`, the digest and
+Monday ranking (`REPORT_OMIT_KEYS`, both spellings), and her Ask PPS team
+directory entry (archived on boot). She held no PSC manager or mentor role
+and had no `LANE_ORDER` row.
+
+**Kept on purpose:** `CONSULTANT_ALIASES['rachel']`. Item 8 above says to
+remove the short form. For her it stays, because that map only labels
+history: old rows logged as `rachel` still read "Rachel Farler" in the admin
+feed and adoption view. It grants nothing. `resolve_for()` returns None for
+anyone off `USERS`. Office Ops `_SALES_REP_ALIASES` and QuickBooks matching
+keep her name for past invoices; QuickBooks sales under her name count in
+the company total and not on a per-person line.
+
+Proposal tool: see that repo's `CLAUDE.md` entry for the same date.
+
 ## Check
 
 `tests/test_roster.py` fails if a live user is missing a role, email,

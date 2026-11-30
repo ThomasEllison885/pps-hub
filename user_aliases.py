@@ -54,6 +54,10 @@ from __future__ import annotations
 CONSULTANT_ALIASES = {
     'thomas': 'thomas_ellison',
     'adam': 'adam_cupito',
+    # Rachel left 2026-11-30. Kept on purpose: this map only labels history.
+    # Old rows logged as 'rachel' still read "Rachel Farler", and the digest
+    # omit list catches both spellings. resolve_for() returns None for her
+    # now that she is off USERS, so the alias grants nothing.
     'rachel': 'rachel_farler',
     'andy': 'andy_potts',
     'harrison': 'harrison_hollon',

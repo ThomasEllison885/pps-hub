@@ -242,14 +242,6 @@ USERS = {
         'email': 'Adam@purepropsolutions.com',
         'phone': '513-649-7279',
     },
-    'rachel_farler': {
-        'display': 'Rachel Farler',
-        'role': 'consultant',
-        'tier': TIER_TEAM,
-        'title': 'Property Solutions Consultant',
-        'email': 'Rachel@purepropsolutions.com',
-        'phone': '513-764-4006',
-    },
     'andy_potts': {
         'display': 'Andy Potts',
         'role': 'consultant',
@@ -388,12 +380,20 @@ roster.assert_users(USERS)
 # re-add this key. Proposal numbers he already issued stay TC. PSC training
 # accountability now sits with Thomas.
 
+# REMOVED 2026-11-30 — Rachel Farler (user_key rachel_farler, proposal-form
+# key rachel). Same path as Tony: absent from USERS, so login and a leftover
+# session both fail, and roster.RETIRED_USER_KEYS deletes her hub_users row on
+# boot. Off the nightly digest and Monday ranking (REPORT_OMIT_KEYS). One
+# difference from Tony: her pipeline board stays OPEN. Thomas kept it for
+# Andy Baur, her PM, so `rachel_farler` is still in BOARD_CONSULTANTS and the
+# board is labelled "Andy Baur" (pipeline_board.DEPARTED_BOARD_OWNER). Do not
+# re-add this key. Proposal numbers she already issued stay RF.
+
 # Proposal numbers: {INITIALS}{YY}{XXX} — e.g. TE26001 (Thomas Ellison, 2026, #1)
 PROPOSAL_NUMBER_SEQ_DIGITS = 3
 PROPOSAL_NUMBER_INITIALS = {
     'thomas_ellison': 'TE',
     'adam_cupito': 'AC',
-    'rachel_farler': 'RF',
     'andy_potts': 'AP',
     'harrison_hollon': 'HH',
 }
@@ -559,7 +559,6 @@ TEAM_DATES = {
     'ben_ramsey':     {'birthday': (8, 6),   'hire': (7, 10, 2023)},
     'andy_potts':     {'birthday': (12, 31), 'hire': (2, 24, 2025)},
     'james_boling':   {'birthday': (3, 31),  'hire': (5, 5,  2025)},
-    'rachel_farler':  {'birthday': (5, 15),  'hire': (1, 5,  2026)},
     'nick_triplett':  {'birthday': (12, 23), 'hire': (5, 4,  2026)},
 }
 
@@ -649,7 +648,6 @@ def get_date_events(user_key, is_admin=False):
 
 CONSULTANTS = {
     'adam_cupito': 'Adam Cupito',
-    'rachel_farler': 'Rachel Farler',
     'andy_potts': 'Andy Potts',
     'harrison_hollon': 'Harrison Hollon',
 }
@@ -1410,6 +1408,14 @@ def _init_db_body(conn, cur):
         "updated_at = CURRENT_TIMESTAMP "
         "WHERE title = 'Team — Tony Cumella' AND status <> 'archived'",
         label='archive Tony team directory entry')
+    # Rachel left 2026-11-30. Ask PPS seeds a directory entry per USERS row
+    # and never removes one, so hers would keep answering "who is Rachel".
+    db_ddl.optional_step(
+        cur,
+        "UPDATE knowledge_entries SET status = 'archived', "
+        "updated_at = CURRENT_TIMESTAMP "
+        "WHERE title = 'Team — Rachel Farler' AND status <> 'archived'",
+        label='archive Rachel team directory entry')
     db_ddl.optional_step(
         cur,
         "UPDATE knowledge_entries SET content = replace(replace(content, "

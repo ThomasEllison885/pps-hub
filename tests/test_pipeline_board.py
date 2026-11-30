@@ -78,7 +78,10 @@ def test_normalize_status_value_never_produces_pre_draft_stages():
 
 def test_prefix_from_pair_key():
     assert pb._prefix_from_pair_key('andy_potts') == 'AP'
-    assert pb._prefix_from_pair_key('rachel_farler') == 'RF'
+    # Rachel left 2026-11-30; her board is Andy Baur's now, so new numbers
+    # on it are his initials. Her issued RF numbers are untouched.
+    assert pb._prefix_from_pair_key('rachel_farler') == 'AB'
+    assert pb._prefix_from_pair_key('adam_cupito') == 'AC'
     # A single-token key (no underscore) has only one part to take an
     # initial from -- 'O', not a 2-letter prefix. The 'PB' fallback is for
     # when there's no usable part at all (empty/all-underscore key).
@@ -113,17 +116,25 @@ def test_next_proposal_number_empty_board():
     cur = _FakeNumberingCursor([])
     import datetime
     yy = f'{datetime.datetime.now().year % 100:02d}'
-    assert pb._next_proposal_number(cur, 'rachel_farler') == f'RF{yy}001'
+    assert pb._next_proposal_number(cur, 'adam_cupito') == f'AC{yy}001'
 
 
 def test_next_proposal_number_ignores_other_pairs_and_other_years():
     import datetime
     yy = f'{datetime.datetime.now().year % 100:02d}'
     cur = _FakeNumberingCursor([
-        {'proposal_number': f'AP{yy}099'},   # different prefix (Andy's), ignored for Rachel
-        {'proposal_number': 'RF20050'},       # same prefix, different/old year, ignored
+        {'proposal_number': f'AP{yy}099'},   # different prefix (Andy's), ignored for Adam
+        {'proposal_number': 'AC20050'},       # same prefix, different/old year, ignored
     ])
-    assert pb._next_proposal_number(cur, 'rachel_farler') == f'RF{yy}001'
+    assert pb._next_proposal_number(cur, 'adam_cupito') == f'AC{yy}001'
+
+
+def test_rachels_old_board_numbers_continue_under_andy_baur():
+    """Her RF numbers stay on the rows; the next new row is AB."""
+    import datetime
+    yy = f'{datetime.datetime.now().year % 100:02d}'
+    cur = _FakeNumberingCursor([{'proposal_number': f'RF{yy}140'}])
+    assert pb._next_proposal_number(cur, 'rachel_farler') == f'AB{yy}001'
 
 
 # --- update_entry validation ----------------------------------------------
@@ -239,7 +250,6 @@ def test_live_presence_no_conn_returns_empty_list():
 _USERS = {
     'andy_potts': {'display': 'Andy Potts', 'role': 'consultant', 'tier': 'team'},
     'ben_ramsey': {'display': 'Ben Ramsey', 'role': 'pm', 'tier': 'team'},
-    'rachel_farler': {'display': 'Rachel Farler', 'role': 'consultant', 'tier': 'team'},
     'adam_cupito': {'display': 'Adam Cupito', 'role': 'consultant', 'tier': 'team'},
     'james_boling': {'display': 'James Boling', 'role': 'pm', 'tier': 'team'},
     'jordan_allen': {'display': 'Jordan Allen', 'role': 'pm', 'tier': 'team'},
@@ -257,7 +267,7 @@ _USERS = {
 
 def test_get_pair_key_consultant_uses_own_key():
     assert pb.get_pair_key(_USERS, 'andy_potts') == 'andy_potts'
-    assert pb.get_pair_key(_USERS, 'rachel_farler') == 'rachel_farler'
+    assert pb.get_pair_key(_USERS, 'adam_cupito') == 'adam_cupito'
     assert pb.get_pair_key(_USERS, 'adam_cupito') == 'adam_cupito'
     assert pb.get_pair_key(_USERS, 'harrison_hollon') == 'harrison_hollon'
 
@@ -310,7 +320,7 @@ def test_can_access_board_owner_and_named_roster():
     assert pb.can_access_board(_USERS, 'james_boling', 'adam_cupito') is True
     assert pb.can_access_board(_USERS, 'andy_potts', 'adam_cupito') is True
     assert pb.can_access_board(_USERS, 'ben_ramsey', 'adam_cupito') is True
-    assert pb.can_access_board(_USERS, 'rachel_farler', 'rachel_farler') is True
+    assert pb.can_access_board(_USERS, 'adam_cupito', 'adam_cupito') is True
     assert pb.can_access_board(_USERS, 'nick_triplett', 'tony_cumella') is False
 
 
@@ -365,7 +375,6 @@ def test_assigned_board_is_listed_first():
     """Andy Baur's module is Rachel's board, not the first consultant in the tuple."""
     assert pb.list_accessible_boards(_USERS, 'andy_baur')[0]['key'] == 'rachel_farler'
     assert pb.list_accessible_boards(_USERS, 'ben_ramsey')[0]['key'] == 'andy_potts'
-    assert pb.list_accessible_boards(_USERS, 'rachel_farler')[0]['key'] == 'rachel_farler'
     assert pb.list_accessible_boards(_USERS, 'andy_potts')[0]['key'] == 'andy_potts'
     assert pb.list_accessible_boards(_USERS, 'nick_triplett')[0]['key'] == 'harrison_hollon'
     assert pb.list_accessible_boards(_USERS, 'harrison_hollon')[0]['key'] == 'harrison_hollon'
@@ -377,8 +386,10 @@ def test_list_accessible_boards_labels_the_working_pair():
     assert boards['andy_potts']['pm_display'] == 'Ben Ramsey'
     assert boards['andy_potts']['consultant_display'] == 'Andy Potts'
     assert boards['andy_potts']['board_label'] == 'Andy Potts / Ben Ramsey'
-    assert boards['rachel_farler']['pm_display'] == 'Andy Baur'
-    assert boards['rachel_farler']['board_label'] == 'Rachel Farler / Andy Baur'
+    # Rachel left 2026-11-30. Her board is Andy Baur's, shown under his name.
+    assert boards['rachel_farler']['consultant_display'] == 'Andy Baur'
+    assert boards['rachel_farler']['pm_display'] == ''
+    assert boards['rachel_farler']['board_label'] == 'Andy Baur'
     assert boards['harrison_hollon']['pm_display'] == 'Nick Triplett'
     assert boards['harrison_hollon']['consultant_display'] == 'Harrison Hollon'
     assert boards['harrison_hollon']['board_label'] == 'Harrison Hollon / Nick Triplett'
@@ -432,11 +443,33 @@ def test_retired_derek_kidney_has_no_boards():
         assert pb.can_access_board(_USERS, 'derek_kidney', ck) is False, ck
 
 
-def test_rachel_is_paired_with_andy_baur():
-    """Rachel's PM as of 2026-09-14. The board is no longer first-name-only."""
+def test_rachels_board_stays_open_for_andy_baur():
+    """Rachel left 2026-11-30. Thomas kept her board for Andy Baur: it is
+    still live, still his default, labelled with his name, and she cannot
+    open it or any other board."""
+    assert 'rachel_farler' in pb.BOARD_CONSULTANTS
+    assert pb.DEPARTED_BOARD_OWNER['rachel_farler'] == 'andy_baur'
     assert pb.PRIMARY_PM_FOR_CONSULTANT.get('rachel_farler') == 'andy_baur'
-    assert pb.board_label(_USERS, 'rachel_farler') == 'Rachel Farler / Andy Baur'
+    assert pb.board_label(_USERS, 'rachel_farler') == 'Andy Baur'
+    assert pb.board_names(_USERS, 'rachel_farler') == ('Andy Baur', '')
+    assert pb.get_pair_key(_USERS, 'andy_baur') == 'rachel_farler'
+    assert pb.can_access_board(_USERS, 'andy_baur', 'rachel_farler') is True
     assert pb.board_label(_USERS, 'andy_potts') == 'Andy Potts / Ben Ramsey'
+
+
+def test_rachel_farler_is_off_the_live_roster_and_has_no_boards():
+    import app as hub_app
+    import roster
+    assert 'rachel_farler' not in hub_app.USERS
+    assert 'rachel_farler' in roster.RETIRED_USER_KEYS
+    assert {'rachel_farler', 'rachel'} <= roster.REPORT_OMIT_KEYS
+    assert 'rachel_farler' not in hub_app.PROPOSAL_NUMBER_INITIALS
+    assert 'rachel_farler' not in hub_app.CONSULTANTS
+    assert 'rachel_farler' not in hub_app.TEAM_DATES
+    assert pb.get_pair_key(hub_app.USERS, 'rachel_farler') is None
+    assert pb.list_accessible_boards(hub_app.USERS, 'rachel_farler') == []
+    for ck in pb.BOARD_CONSULTANTS:
+        assert pb.can_access_board(hub_app.USERS, 'rachel_farler', ck) is False, ck
 
 
 # --- Client contact last-used (Rachel 2026-08: client's manager, not PPS PM)
@@ -541,7 +574,7 @@ def test_importing_is_leadership_but_editing_stays_open_to_everyone():
     Thomas, 2026-08-23: "a one time feature that was needed to kick off the
     pipeline board... they shouldn't need to do it again."
     """
-    for key in ('james_boling', 'andy_potts', 'ben_ramsey', 'rachel_farler'):
+    for key in ('james_boling', 'andy_potts', 'ben_ramsey', 'adam_cupito'):
         assert pb.can_access_board(_USERS, key, 'andy_potts') is True, key
         assert pb.can_import_to_board(_USERS, key, 'andy_potts') is False, key
 

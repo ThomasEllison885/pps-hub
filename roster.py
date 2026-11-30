@@ -13,11 +13,13 @@ ALLOWED_ROLES = frozenset({'admin', 'consultant', 'pm', 'office_manager', 'guest
 REQUIRED_FIELDS = ('display', 'role', 'tier', 'title', 'email')
 # Dropped from USERS. Keep generating this SQL for hub_users cleanup.
 # History logs are left alone.
-RETIRED_USER_KEYS = ('admin', 'derek_kidney', 'tony_cumella')
+RETIRED_USER_KEYS = ('admin', 'derek_kidney', 'tony_cumella', 'rachel_farler')
 # Off the nightly digest and the Monday ranking. History rows stay.
 # Derek stays on those reports so old work is still readable. Tony does
 # not: Thomas, 2026-11-09. 'tony' is the proposal-form spelling of his key.
-REPORT_OMIT_KEYS = frozenset({'tony_cumella', 'tony', 'demo'})
+# Rachel Farler left 2026-11-30; Thomas: leave her out too. 'rachel' is her
+# proposal-form key.
+REPORT_OMIT_KEYS = frozenset({'tony_cumella', 'tony', 'rachel_farler', 'rachel', 'demo'})
 
 _SQL_SAFE = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_')
 

@@ -55,6 +55,22 @@ BOARD_CONSULTANTS = (
 )
 BOARD_CONSULTANT_SET = frozenset(BOARD_CONSULTANTS)
 
+# Boards kept open after their consultant left, run by someone still here.
+# Rachel Farler left 2026-11-30; Thomas kept her board for Andy Baur, her PM.
+# The pair_key stays `rachel_farler` because every row on it is stored under
+# that key, and moving them would rewrite history and the backups. What
+# changes is what people see: the board is called "Andy Baur", it is his
+# default from a bare /pipeline-board (PRIMARY_PM_FOR_CONSULTANT, unchanged),
+# and new pipeline proposal numbers use his initials, not hers. Numbers she
+# already issued keep RF.
+#
+# Looks like it should just drop the key from BOARD_CONSULTANTS, the way Tony
+# was handled. That hides the board and its open work from everyone, which
+# is the opposite of what Thomas asked for here.
+DEPARTED_BOARD_OWNER = {
+    'rachel_farler': 'andy_baur',
+}
+
 # Header label: the 1:1 working PM for that consultant's board.
 # Deliberately NOT derived from USERS[...]['proposal_access'] -- that field
 # is a broader "who can touch this consultant's proposals" grant (James
@@ -787,11 +803,11 @@ def list_accessible_boards(users, user_key):
     boards = []
     for ck in BOARD_CONSULTANTS:
         if can_access_board(users, user_key, ck):
-            pm_key = PRIMARY_PM_FOR_CONSULTANT.get(ck)
+            consultant_display, pm_display = board_names(users, ck)
             boards.append({
                 'key': ck,
-                'consultant_display': _display(users, ck),
-                'pm_display': _display(users, pm_key) if pm_key else '',
+                'consultant_display': consultant_display,
+                'pm_display': pm_display,
                 'board_label': board_label(users, ck),
             })
     assigned = get_pair_key(users, user_key)
@@ -804,13 +820,31 @@ def _display(users, user_key):
     return users.get(user_key, {}).get('display', user_key)
 
 
+def board_names(users, consultant_key):
+    """(consultant_display, pm_display) for headers and the switcher.
+
+    A board whose consultant has left (DEPARTED_BOARD_OWNER) is shown as its
+    new owner's board with no PM, so templates render just "Andy Baur" rather
+    than a raw 'rachel_farler' or the name of someone who no longer works here.
+    """
+    owner = DEPARTED_BOARD_OWNER.get(consultant_key)
+    if owner:
+        return _display(users, owner), ''
+    pm_key = PRIMARY_PM_FOR_CONSULTANT.get(consultant_key)
+    return _display(users, consultant_key), (_display(users, pm_key) if pm_key else '')
+
+
 def board_label(users, consultant_key):
     """Public name of a board.
 
     Paired boards keep 'Consultant / PM'. A consultant with no working PM
     (Rachel, 2026-08-28) is the first name only — Thomas: label it "Rachel",
     not "Just Rachel" and not a leftover '/ PM' or raw user_key.
+    A board kept open after its consultant left is its owner's full name.
     """
+    owner = DEPARTED_BOARD_OWNER.get(consultant_key)
+    if owner:
+        return _display(users, owner)
     c_display = _display(users, consultant_key)
     pm_key = PRIMARY_PM_FOR_CONSULTANT.get(consultant_key)
     if not pm_key:
@@ -891,6 +925,9 @@ def _prefix_from_pair_key(pair_key):
     used in both source spreadsheets (AP26001, RF26102) and elsewhere in
     the Hub (TE26xxx for Thomas). Derived from the key, not a lookup table,
     so it keeps working for future pairs with no extra config."""
+    owner = DEPARTED_BOARD_OWNER.get(pair_key)
+    if owner:
+        pair_key = owner
     parts = [p for p in pair_key.split('_') if p]
     prefix = ''.join(p[0] for p in parts[:2]).upper()
     return prefix or 'PB'
@@ -1776,18 +1813,18 @@ def register_routes(app, get_db_fn, users, require_login, send_email_fn=None):
         user_key, pair_key = _current_pair()
         if not pair_key or not can_access_board(users, user_key, pair_key):
             return redirect(url_for('dashboard'))
-        pm_key = PRIMARY_PM_FOR_CONSULTANT.get(pair_key)
+        consultant_display, pm_display = board_names(users, pair_key)
         accessible = list_accessible_boards(users, user_key)
         from hub_usage import record_usage
         record_usage(
             get_db_fn, user_key, 'pipeline', 'open',
-            _display(users, pair_key),
+            consultant_display,
         )
         return render_template(
             'pipeline_board.html',
             pair_key=pair_key,
-            consultant_display=_display(users, pair_key),
-            pm_display=_display(users, pm_key) if pm_key else '',
+            consultant_display=consultant_display,
+            pm_display=pm_display,
             board_label=board_label(users, pair_key),
             statuses=STATUSES,
             completed_statuses=sorted(COMPLETED_STATUSES),
