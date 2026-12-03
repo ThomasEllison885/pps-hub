@@ -53,6 +53,8 @@ FEATURE_LABELS = {
     'adoption': 'Adoption',
     # 2026-09-03 — read-only Monday funnel × Hub docs. Not a board.
     'production_link': 'Awarded work',
+    # 2026-12-03 — the Columbus contractor list (Nick and Harrison's sheet).
+    'contractors': 'Contractors',
 }
 
 KNOWN_FEATURES = frozenset(FEATURE_LABELS)
@@ -86,6 +88,17 @@ ACTION_LABELS = {
     # deliverable, and anyone can press it. Deliberately not 'refresh', which
     # IS scored (it is the compliance "Run now").
     'sync': 'Synced contacts from Monday',
+    # Contractors (2026-12-03). None of these are in weekly_recap's
+    # SCORED_USAGE_ACTIONS: anyone can add a name or tap Save to iPhone, and a
+    # ranking that counted them would be won by doing it. They show in the
+    # nightly digest, which is the "is anyone using it" question. A spreadsheet
+    # import records 'import', which IS scored, the same as a Pipeline import.
+    'add_contractor': 'Added a contractor',
+    'edit_contractor': 'Edited a contractor',
+    'remove_contractor': 'Removed a contractor',
+    'restore_contractor': 'Restored a contractor',
+    'save_to_phone': 'Saved a contact to their phone',
+    'download_sheet': 'Downloaded the contractor spreadsheet',
 }
 
 

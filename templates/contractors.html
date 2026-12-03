@@ -1,0 +1,609 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<link rel="stylesheet" href="/static/pps-global.css">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+{% include '_pwa_head.html' %}
+<title>PPS Hub · Contractors</title>
+<style>
+  .top-actions { display:flex; gap:8px; flex-wrap:wrap; margin:0 0 16px; }
+  .toolbar { display:flex; gap:10px; margin-bottom:10px; flex-wrap:wrap; align-items:center; }
+  .toolbar input[type=search] { flex:1; min-width:200px; padding:10px 14px; border:1.5px solid var(--border); border-radius:var(--radius); font-size:16px; font-family:var(--font-body); outline:none; -webkit-appearance:none; }
+  .toolbar input[type=search]:focus { border-color:var(--blue); }
+  .toolbar select { padding:9px 10px; border:1.5px solid var(--border); border-radius:var(--radius); font-size:14px; font-family:var(--font-body); background:white; }
+  .chips { display:flex; gap:6px; flex-wrap:wrap; margin:0 0 12px; }
+  .chip { border:1.5px solid var(--border); background:white; color:var(--dark-blue); border-radius:999px; padding:5px 11px; font-size:13px; font-family:var(--font-body); cursor:pointer; white-space:nowrap; }
+  .chip.on { background:var(--dark-blue); border-color:var(--dark-blue); color:white; }
+  .chip .n { color:#8aa; font-size:11px; margin-left:4px; }
+  .chip.on .n { color:#cfe; }
+  .count-line { font-size:13px; color:var(--gray-mid); margin:0 0 12px; }
+  .msg { font-size:13.5px; margin:0 0 14px; line-height:1.5; padding:10px 14px; border-radius:var(--radius); display:none; }
+  .msg.ok { display:block; background:var(--green-light); color:var(--green); }
+  .msg.err { display:block; background:var(--red-light); color:var(--red); }
+  .msg.info { display:block; background:var(--amber-light); color:#8a5a00; }
+
+  .cards { display:grid; grid-template-columns:repeat(auto-fill, minmax(320px, 1fr)); gap:12px; }
+  .section-head { grid-column:1/-1; font-size:11px; font-weight:700; letter-spacing:0.06em; text-transform:uppercase; color:#7a8a99; margin:10px 0 0; }
+  .section-head:first-child { margin-top:0; }
+  .card { background:white; border:1px solid var(--border-light); border-radius:var(--radius-lg); padding:14px 16px; box-shadow:var(--shadow-sm); display:flex; flex-direction:column; gap:6px; min-width:0; }
+  .card.monday { background:#FAFCFE; border-style:dashed; }
+  .card .co { font-weight:700; color:var(--dark-blue); font-size:15.5px; overflow-wrap:anywhere; }
+  .card .who { color:var(--gray); font-size:13.5px; overflow-wrap:anywhere; }
+  .card .reach { font-size:13px; color:var(--gray-mid); overflow-wrap:anywhere; }
+  .card .reach a { color:var(--blue); text-decoration:none; }
+  .pills { display:flex; flex-wrap:wrap; gap:5px; }
+  .pill { font-size:11.5px; padding:2px 8px; border-radius:999px; background:var(--light-bg); color:var(--dark-blue); }
+  .tags { display:flex; flex-wrap:wrap; gap:5px; }
+  .tag { font-size:11px; padding:2px 7px; border-radius:var(--radius-sm); background:#F1F3F5; color:#555; }
+  .tag.good { background:var(--green-light); color:var(--green); }
+  .tag.warn { background:var(--amber-light); color:#8a5a00; }
+  .tag.bad { background:var(--red-light); color:var(--red); }
+  .tag.monday { background:#EEE8FA; color:#5b3fa0; }
+  .card .note { font-size:12.5px; color:#777; white-space:pre-wrap; overflow-wrap:anywhere; max-height:3.2em; overflow:hidden; }
+  .card-actions { display:flex; gap:6px; flex-wrap:wrap; margin-top:4px; }
+  .card-actions a, .card-actions button { font-family:var(--font-body); font-size:12.5px; padding:6px 10px; border-radius:var(--radius-sm); border:1.5px solid var(--border); background:white; color:var(--dark-blue); text-decoration:none; cursor:pointer; line-height:1.2; }
+  .card-actions .save { background:var(--dark-blue); border-color:var(--dark-blue); color:white; }
+  .empty { grid-column:1/-1; text-align:center; color:#888; padding:30px 10px; font-size:14px; }
+
+  .modal-overlay { display:none; position:fixed; inset:0; background:rgba(0,30,60,0.5); z-index:900; align-items:center; justify-content:center; }
+  .modal-overlay.active { display:flex; }
+  .modal { background:white; border-radius:14px; padding:22px; width:94%; max-width:620px; max-height:92vh; overflow-y:auto; box-shadow:0 12px 48px rgba(0,0,0,0.18); }
+  .modal-head { display:flex; justify-content:space-between; align-items:flex-start; gap:10px; margin-bottom:12px; }
+  .modal-title { font-family:var(--font-serif); font-size:21px; color:var(--dark-blue); }
+  .x { background:none; border:none; font-size:20px; color:#aaa; cursor:pointer; }
+  .form-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px 12px; }
+  .form-grid .full { grid-column:1/-1; }
+  .form-grid label { display:block; font-size:11px; font-weight:600; color:var(--dark-blue); text-transform:uppercase; letter-spacing:0.05em; margin-bottom:3px; }
+  .form-grid input, .form-grid select, .form-grid textarea { width:100%; box-sizing:border-box; padding:9px 11px; border:1.5px solid var(--border); border-radius:var(--radius-sm); font-size:16px; font-family:var(--font-body); background:white; }
+  .form-grid textarea { min-height:70px; resize:vertical; }
+  .trade-picks { display:flex; flex-wrap:wrap; gap:5px; margin-top:6px; }
+  .trade-picks .chip { font-size:12px; padding:4px 9px; }
+  .hint { font-size:12px; color:#888; line-height:1.45; margin-top:4px; }
+  .modal-actions { display:flex; gap:10px; margin-top:18px; justify-content:space-between; flex-wrap:wrap; align-items:center; }
+  .modal-actions .right { display:flex; gap:10px; margin-left:auto; }
+  .meta { font-size:12px; color:#999; margin-top:10px; }
+  .steps { margin:8px 0 0 18px; padding:0; font-size:14px; line-height:1.6; color:var(--gray); }
+  .hidden-file { position:absolute; left:-9999px; width:1px; height:1px; opacity:0; }
+
+  @media (max-width:640px) {
+    .cards { grid-template-columns:1fr; }
+    .form-grid { grid-template-columns:1fr; }
+  }
+</style>
+</head>
+<body>
+<header class="pps-header">
+  <a href="/dashboard" class="pps-header-left">
+    <img src="/static/logo.png" alt="PPS" class="pps-header-logo">
+    <div class="pps-header-divider"></div>
+    <span class="pps-header-title">Contractors</span>
+  </a>
+  <div class="pps-header-right">
+    <a href="/dashboard" class="pps-btn-header">← Dashboard</a>
+  </div>
+</header>
+
+<div class="pps-main">
+  <div class="pps-page-title">Contractors</div>
+  <p class="pps-page-sub">Trade partners we are lining up, plus the subs already on Monday's Sub Info board. Search by trade, save anyone to your phone, and add people from your phone's contacts.</p>
+
+  <div class="top-actions">
+    <button type="button" class="pps-btn pps-btn-primary" onclick="openEditor(null)">+ Add contractor</button>
+    <button type="button" class="pps-btn pps-btn-blue" onclick="addFromPhone()">📱 Add from my phone</button>
+    <button type="button" class="pps-btn pps-btn-outline" onclick="document.getElementById('importFile').click()">Import spreadsheet</button>
+    <a class="pps-btn pps-btn-outline" href="/contractors/export.xlsx">Download spreadsheet</a>
+    <input type="file" id="importFile" class="hidden-file" accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" onchange="importSheet(this)">
+    <input type="file" id="vcardFile" class="hidden-file" accept=".vcf,text/vcard,text/x-vcard,text/directory" onchange="readCard(this)">
+  </div>
+
+  <div class="msg" id="msg"></div>
+
+  <div class="toolbar">
+    <input type="search" id="q" placeholder="Search name, company, trade, city, phone…" oninput="render()" autocomplete="off">
+    <select id="city" onchange="render()" aria-label="Based in"><option value="">Any city</option></select>
+    <select id="show" onchange="render()" aria-label="Which list">
+      <option value="all">Our list + Monday</option>
+      <option value="ours">Our list only</option>
+      <option value="monday">Monday only</option>
+    </select>
+  </div>
+  <div class="chips" id="tradeChips"></div>
+  <p class="count-line" id="countLine"></p>
+
+  <div class="cards" id="cards"></div>
+
+  <div class="pps-footer">
+    <img src="/static/logo.png" alt="Pure Property Solutions" class="pps-footer-logo">
+    <span class="pps-footer-divider"></span>
+    <img src="/static/PPS_statement1_MED.jpg" alt="The Pure Way: Trust. Quality. Results.™" class="pps-footer-motto">
+  </div>
+</div>
+
+<!-- Add / edit -->
+<div class="modal-overlay" id="editModal" onclick="if(event.target===this)closeModal('editModal')">
+  <div class="modal" role="dialog" aria-labelledby="editTitle">
+    <div class="modal-head">
+      <div class="modal-title" id="editTitle">Add contractor</div>
+      <button class="x" onclick="closeModal('editModal')" aria-label="Close">✕</button>
+    </div>
+    <div class="msg" id="editMsg"></div>
+    <div class="form-grid">
+      <div><label for="f_contact_name">Contact name</label><input id="f_contact_name" autocomplete="off"></div>
+      <div><label for="f_company">Company</label><input id="f_company" autocomplete="off"></div>
+      <div><label for="f_phone">Phone</label><input id="f_phone" type="tel" autocomplete="off"></div>
+      <div><label for="f_email">Email</label><input id="f_email" type="email" autocomplete="off"></div>
+      <div class="full">
+        <label for="f_trade_input">Trades</label>
+        <input id="f_trade_input" placeholder="Tap below, or type a trade and press Enter" autocomplete="off" onkeydown="tradeKey(event)">
+        <div class="trade-picks" id="tradePicks"></div>
+      </div>
+      <div><label for="f_based_in">Based in</label><input id="f_based_in" list="cityList" autocomplete="off"></div>
+      <div><label for="f_travel">Willing to travel?</label><select id="f_travel"></select></div>
+      <div><label for="f_contacted">Contacted?</label><select id="f_contacted"></select></div>
+      <div><label for="f_insured">LLC, insurance &amp; liability?</label><select id="f_insured"></select></div>
+      <div><label for="f_fit">Want to work with them?</label><select id="f_fit"></select></div>
+      <div><label for="f_in_system">In our system?</label><select id="f_in_system"></select></div>
+      <div><label for="f_handyman">Good for handyman jobs?</label><select id="f_handyman"></select></div>
+      <div><label for="f_min_pay">Minimum pay</label><input id="f_min_pay" autocomplete="off"></div>
+      <div class="full">
+        <label for="f_monday_item_id">Monday Sub Info item</label>
+        <select id="f_monday_item_id"><option value="">Not on Monday yet</option></select>
+        <div class="hint">Once they are set up on Monday, pick them here. The Hub then shows their Monday status and stops listing them twice. Nothing is changed on Monday.</div>
+      </div>
+      <div class="full"><label for="f_notes">Notes</label><textarea id="f_notes"></textarea></div>
+    </div>
+    <datalist id="cityList"></datalist>
+    <div class="meta" id="editMeta"></div>
+    <div class="modal-actions">
+      <button type="button" class="pps-btn pps-btn-ghost" id="archiveBtn" onclick="archiveCurrent()" style="color:var(--red);">Remove</button>
+      <div class="right">
+        <button type="button" class="pps-btn pps-btn-outline" onclick="closeModal('editModal')">Cancel</button>
+        <button type="button" class="pps-btn pps-btn-primary" id="saveBtn" onclick="saveCurrent()">Save</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Add from phone: how to on iPhone -->
+<div class="modal-overlay" id="phoneModal" onclick="if(event.target===this)closeModal('phoneModal')">
+  <div class="modal" role="dialog" aria-labelledby="phoneTitle">
+    <div class="modal-head">
+      <div class="modal-title" id="phoneTitle">Add from your phone</div>
+      <button class="x" onclick="closeModal('phoneModal')" aria-label="Close">✕</button>
+    </div>
+    <div style="font-size:14px;line-height:1.55;color:var(--gray);">
+      <strong>On iPhone</strong>
+      <ol class="steps">
+        <li>Open <strong>Contacts</strong> and tap the person.</li>
+        <li>Tap <strong>Share Contact</strong>, then <strong>Save to Files</strong>.</li>
+        <li>Come back here, tap <strong>Choose contact card</strong>, and pick it from Files (look in Recents).</li>
+      </ol>
+      <p class="hint" style="margin-top:10px;">You can also pick a card someone texted or emailed you: save the attachment to Files first. A card with several people in it adds them all.</p>
+    </div>
+    <div class="modal-actions">
+      <span></span>
+      <div class="right">
+        <button type="button" class="pps-btn pps-btn-outline" onclick="closeModal('phoneModal')">Cancel</button>
+        <button type="button" class="pps-btn pps-btn-primary" onclick="document.getElementById('vcardFile').click()">Choose contact card</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Several contacts in one card file -->
+<div class="modal-overlay" id="bulkModal" onclick="if(event.target===this)closeModal('bulkModal')">
+  <div class="modal" role="dialog" aria-labelledby="bulkTitle">
+    <div class="modal-head">
+      <div class="modal-title" id="bulkTitle">Add these contacts?</div>
+      <button class="x" onclick="closeModal('bulkModal')" aria-label="Close">✕</button>
+    </div>
+    <div class="msg" id="bulkMsg"></div>
+    <div id="bulkList" style="font-size:13.5px;line-height:1.6;max-height:240px;overflow:auto;"></div>
+    <div class="form-grid" style="margin-top:12px;">
+      <div class="full"><label for="bulkTrades">Trade for all of them (optional)</label><input id="bulkTrades" placeholder="e.g. Painting / Drywall" autocomplete="off"></div>
+    </div>
+    <div class="modal-actions">
+      <span></span>
+      <div class="right">
+        <button type="button" class="pps-btn pps-btn-outline" onclick="closeModal('bulkModal')">Cancel</button>
+        <button type="button" class="pps-btn pps-btn-primary" id="bulkBtn" onclick="saveBulk()">Add all</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+let DATA = {{ data|tojson }};
+const CHOICES = {{ choices|tojson }};
+const CHOICE_LABEL = {yes:'Yes', no:'No', unsure:'Unsure', pending:'Pending', unlikely:'Unlikely'};
+const BOARD_URL = {{ monday_board_url|tojson }};
+let tradeFilter = '';
+let editing = null;       // row being edited, or null for a new one
+let editTrades = [];
+let editSource = 'hub';
+let bulkContacts = [];
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+function showMsg(id, kind, text) {
+  const m = document.getElementById(id);
+  m.className = 'msg' + (kind ? ' ' + kind : '');
+  m.textContent = text || '';
+}
+function phoneHref(p) { return (p || '').replace(/[^\d+]/g, ''); }
+
+function allRows() {
+  const ours = (DATA.rows || []).map(r => Object.assign({kind: 'ours'}, r));
+  const mon = (DATA.monday || []).map(r => Object.assign({kind: 'monday'}, r));
+  return ours.concat(mon);
+}
+
+function knownTrades() {
+  const counts = {};
+  allRows().forEach(r => (r.trades || []).forEach(t => counts[t] = (counts[t] || 0) + 1));
+  return Object.keys(counts).sort((a, b) => (counts[b] - counts[a]) || a.localeCompare(b)).map(t => [t, counts[t]]);
+}
+
+function knownCities() {
+  const set = {};
+  allRows().forEach(r => { const c = (r.based_in || '').trim(); if (c) set[c.toLowerCase()] = set[c.toLowerCase()] || c; });
+  return Object.values(set).sort((a, b) => a.localeCompare(b));
+}
+
+function buildFilters() {
+  const chips = document.getElementById('tradeChips');
+  chips.innerHTML = '';
+  const all = el('button', 'chip' + (tradeFilter ? '' : ' on'), 'All trades');
+  all.type = 'button';
+  all.onclick = () => { tradeFilter = ''; buildFilters(); render(); };
+  chips.appendChild(all);
+  knownTrades().forEach(([t, n]) => {
+    const b = el('button', 'chip' + (tradeFilter === t ? ' on' : ''), t);
+    b.type = 'button';
+    b.appendChild(el('span', 'n', String(n)));
+    b.onclick = () => { tradeFilter = tradeFilter === t ? '' : t; buildFilters(); render(); };
+    chips.appendChild(b);
+  });
+  const city = document.getElementById('city');
+  const keep = city.value;
+  city.innerHTML = '';
+  city.appendChild(new Option('Any city', ''));
+  const dl = document.getElementById('cityList');
+  dl.innerHTML = '';
+  knownCities().forEach(c => { city.appendChild(new Option(c, c)); dl.appendChild(new Option(c)); });
+  city.value = keep;
+}
+
+function haystack(r) {
+  return [r.contact_name, r.company, r.email, r.phone, phoneHref(r.phone), r.based_in, r.notes,
+          (r.trades || []).join(' '), r.monday_group].filter(Boolean).join(' ').toLowerCase();
+}
+
+function render() {
+  const q = document.getElementById('q').value.trim().toLowerCase();
+  const terms = q ? q.split(/\s+/) : [];
+  const city = document.getElementById('city').value.toLowerCase();
+  const show = document.getElementById('show').value;
+  const list = allRows().filter(r => {
+    if (show === 'ours' && r.kind !== 'ours') return false;
+    if (show === 'monday' && r.kind !== 'monday') return false;
+    if (tradeFilter && !(r.trades || []).includes(tradeFilter)) return false;
+    if (city && (r.based_in || '').trim().toLowerCase() !== city) return false;
+    const h = haystack(r);
+    return terms.every(t => h.includes(t));
+  });
+  const box = document.getElementById('cards');
+  box.innerHTML = '';
+  const ours = list.filter(r => r.kind === 'ours');
+  const mon = list.filter(r => r.kind === 'monday');
+  if (ours.length) {
+    box.appendChild(el('div', 'section-head', 'Our list (' + ours.length + ')'));
+    ours.forEach(r => box.appendChild(card(r)));
+  }
+  if (mon.length) {
+    box.appendChild(el('div', 'section-head', 'On Monday Sub Info (' + mon.length + ')'));
+    mon.forEach(r => box.appendChild(card(r)));
+  }
+  if (!list.length) {
+    box.appendChild(el('div', 'empty', (DATA.rows || []).length || (DATA.monday || []).length
+      ? 'Nobody matches. Try another trade or clear the search.'
+      : 'No contractors yet. Add one, add from your phone, or import the spreadsheet.'));
+  }
+  const total = (DATA.rows || []).length + (DATA.monday || []).length;
+  let line = list.length + ' of ' + total + ' shown';
+  if (tradeFilter) line += ' · ' + tradeFilter;
+  document.getElementById('countLine').textContent = line;
+  if (DATA.monday_error) showMsg('msg', 'info', DATA.monday_error);
+  if (DATA.db_error) showMsg('msg', 'err', 'The Hub database is not answering, so the list is empty. Try again in a minute.');
+}
+
+function tag(text, cls) { return el('span', 'tag' + (cls ? ' ' + cls : ''), text); }
+
+function card(r) {
+  const c = el('div', 'card' + (r.kind === 'monday' ? ' monday' : ''));
+  c.appendChild(el('div', 'co', r.company || r.contact_name));
+  if (r.company && r.contact_name) c.appendChild(el('div', 'who', r.contact_name));
+  const reach = el('div', 'reach');
+  const bits = [];
+  if (r.phone) { const a = el('a', null, r.phone); a.href = 'tel:' + phoneHref(r.phone); bits.push(a); }
+  if (r.email) { const a = el('a', null, r.email); a.href = 'mailto:' + r.email; bits.push(a); }
+  if (r.based_in) bits.push(document.createTextNode(r.based_in));
+  bits.forEach((b, i) => { if (i) reach.appendChild(document.createTextNode(' · ')); reach.appendChild(b); });
+  if (bits.length) c.appendChild(reach);
+  if ((r.trades || []).length) {
+    const p = el('div', 'pills');
+    r.trades.forEach(t => p.appendChild(el('span', 'pill', t)));
+    c.appendChild(p);
+  }
+  const tags = el('div', 'tags');
+  if (r.kind === 'monday') {
+    tags.appendChild(tag('Monday · ' + r.monday_group, 'monday'));
+  } else {
+    if (r.monday_group) tags.appendChild(tag('Monday · ' + r.monday_group, 'monday'));
+    else if (r.in_system === 'yes') tags.appendChild(tag('In system', 'good'));
+    else if (r.in_system === 'pending') tags.appendChild(tag('Onboarding pending', 'warn'));
+    if (r.contacted === 'yes') tags.appendChild(tag('Contacted', 'good'));
+    else if (r.contacted === 'no') tags.appendChild(tag('Not contacted yet'));
+    if (r.insured === 'yes') tags.appendChild(tag('Insured', 'good'));
+    else if (r.insured === 'no') tags.appendChild(tag('No insurance', 'bad'));
+    else if (r.insured === 'pending') tags.appendChild(tag('Insurance pending', 'warn'));
+    if (r.fit === 'yes') tags.appendChild(tag('Want to use', 'good'));
+    else if (r.fit === 'no') tags.appendChild(tag('Pass', 'bad'));
+    if (r.handyman === 'yes') tags.appendChild(tag('Handyman jobs'));
+    if (r.travel === 'yes') tags.appendChild(tag('Will travel'));
+    if (r.min_pay) tags.appendChild(tag('Min pay: ' + r.min_pay));
+  }
+  if (tags.childNodes.length) c.appendChild(tags);
+  if (r.notes) c.appendChild(el('div', 'note', r.notes));
+
+  const act = el('div', 'card-actions');
+  const vcf = r.kind === 'monday'
+    ? '/contractors/monday/' + encodeURIComponent(r.monday_item_id) + '/contact.vcf'
+    : '/contractors/' + r.id + '/contact.vcf';
+  if (r.phone || r.email) {
+    const save = el('a', 'save', '＋ Save to iPhone');
+    save.href = vcf;
+    // A new tab: iOS shows the contact card there with "Create New Contact",
+    // and in the installed Hub app this keeps the Hub page behind it.
+    save.target = '_blank';
+    save.rel = 'noopener';
+    act.appendChild(save);
+  }
+  if (r.phone) {
+    const call = el('a', null, 'Call'); call.href = 'tel:' + phoneHref(r.phone); act.appendChild(call);
+    const text = el('a', null, 'Text'); text.href = 'sms:' + phoneHref(r.phone); act.appendChild(text);
+  }
+  if (r.kind === 'monday') {
+    const m = el('a', null, 'Open in Monday ↗'); m.href = r.monday_url; m.target = '_blank'; m.rel = 'noopener';
+    act.appendChild(m);
+  } else {
+    const e = el('button', null, 'Edit'); e.type = 'button'; e.onclick = () => openEditor(r);
+    act.appendChild(e);
+  }
+  c.appendChild(act);
+  return c;
+}
+
+// ── editor ──────────────────────────────────────────────────────────────────
+function fillSelect(id, field, value) {
+  const s = document.getElementById(id);
+  s.innerHTML = '';
+  s.appendChild(new Option('—', ''));
+  (CHOICES[field] || []).forEach(v => s.appendChild(new Option(CHOICE_LABEL[v] || v, v)));
+  s.value = value || '';
+}
+
+function drawTradePicks() {
+  const box = document.getElementById('tradePicks');
+  box.innerHTML = '';
+  const names = knownTrades().map(([t]) => t);
+  editTrades.forEach(t => { if (!names.includes(t)) names.push(t); });
+  ['Painting', 'Drywall', 'Carpentry', 'Wallpaper', 'Roofing', 'Siding', 'Gutters', 'Concrete',
+   'Masonry', 'Plumbing', 'Electrical', 'HVAC', 'Flooring', 'Handyman'].forEach(t => { if (!names.includes(t)) names.push(t); });
+  names.forEach(t => {
+    const b = el('button', 'chip' + (editTrades.includes(t) ? ' on' : ''), t);
+    b.type = 'button';
+    b.onclick = () => {
+      editTrades = editTrades.includes(t) ? editTrades.filter(x => x !== t) : editTrades.concat([t]);
+      drawTradePicks();
+    };
+    box.appendChild(b);
+  });
+}
+
+function tradeKey(ev) {
+  if (ev.key !== 'Enter' && ev.key !== ',') return;
+  ev.preventDefault();
+  addTypedTrade();
+}
+function addTypedTrade() {
+  const inp = document.getElementById('f_trade_input');
+  inp.value.split(/[\/,;]/).map(s => s.trim()).filter(Boolean).forEach(t => {
+    const name = t.charAt(0).toUpperCase() + t.slice(1);
+    if (!editTrades.some(x => x.toLowerCase() === name.toLowerCase())) editTrades.push(name);
+  });
+  inp.value = '';
+  drawTradePicks();
+}
+
+function openEditor(r, prefill, source) {
+  editing = r;
+  editSource = source || 'hub';
+  const v = Object.assign({}, r || {}, prefill || {});
+  document.getElementById('editTitle').textContent = r ? 'Edit ' + (r.company || r.contact_name) : (source === 'phone' ? 'Add from your phone' : 'Add contractor');
+  ['contact_name', 'company', 'phone', 'email', 'based_in', 'min_pay', 'notes'].forEach(f => {
+    document.getElementById('f_' + f).value = v[f] || '';
+  });
+  Object.keys(CHOICES).forEach(f => fillSelect('f_' + f, f, v[f]));
+  editTrades = (v.trades || []).slice();
+  document.getElementById('f_trade_input').value = '';
+  drawTradePicks();
+  const ms = document.getElementById('f_monday_item_id');
+  ms.innerHTML = '';
+  ms.appendChild(new Option('Not on Monday yet', ''));
+  (DATA.monday_all || []).slice().sort((a, b) => a.name.localeCompare(b.name))
+    .forEach(m => ms.appendChild(new Option(m.name + ' — ' + m.group, m.id)));
+  if (v.monday_item_id && ![...ms.options].some(o => o.value === v.monday_item_id)) {
+    ms.appendChild(new Option('Linked item (not in the active Monday groups)', v.monday_item_id));
+  }
+  ms.value = v.monday_item_id || '';
+  document.getElementById('archiveBtn').style.visibility = r ? 'visible' : 'hidden';
+  const meta = document.getElementById('editMeta');
+  meta.textContent = r ? ('Added by ' + (r.created_by_name || 'someone') +
+    (r.updated_by_name && r.updated_by !== r.created_by ? ' · last edited by ' + r.updated_by_name : '')) : '';
+  showMsg('editMsg', '', '');
+  document.getElementById('editModal').classList.add('active');
+  if (!r) setTimeout(() => document.getElementById(prefill ? 'f_trade_input' : 'f_contact_name').focus(), 50);
+}
+
+function closeModal(id) { document.getElementById(id).classList.remove('active'); }
+
+function formValues() {
+  addTypedTrade();
+  const out = {trades: editTrades.slice()};
+  ['contact_name', 'company', 'phone', 'email', 'based_in', 'min_pay', 'notes', 'monday_item_id'].forEach(f => {
+    out[f] = document.getElementById('f_' + f).value.trim();
+  });
+  Object.keys(CHOICES).forEach(f => out[f] = document.getElementById('f_' + f).value);
+  return out;
+}
+
+async function postJSON(url, body) {
+  const res = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                 body: JSON.stringify(body), credentials: 'same-origin'});
+  let data = {};
+  try { data = await res.json(); } catch (e) { data = {error: 'Something went wrong (' + res.status + ').'}; }
+  if (!res.ok || data.error) throw new Error(data.error || ('Something went wrong (' + res.status + ').'));
+  return data;
+}
+
+async function reload() {
+  try {
+    const res = await fetch('/api/contractors', {credentials: 'same-origin'});
+    if (res.ok) { DATA = await res.json(); buildFilters(); render(); }
+  } catch (e) { /* keep what is on screen */ }
+}
+
+async function saveCurrent() {
+  const body = formValues();
+  if (!body.contact_name && !body.company) { showMsg('editMsg', 'err', 'Add a name or a company.'); return; }
+  const btn = document.getElementById('saveBtn');
+  btn.disabled = true;
+  try {
+    if (editing) await postJSON('/api/contractors/' + editing.id, body);
+    else await postJSON('/api/contractors', Object.assign(body, {source: editSource}));
+    closeModal('editModal');
+    showMsg('msg', 'ok', (editing ? 'Saved ' : 'Added ') + (body.company || body.contact_name) + '.');
+    await reload();
+  } catch (e) {
+    showMsg('editMsg', 'err', e.message);
+  } finally { btn.disabled = false; }
+}
+
+async function archiveCurrent() {
+  if (!editing) return;
+  const name = editing.company || editing.contact_name;
+  if (!confirm('Remove ' + name + ' from the list? It is kept in the Hub and can be put back.')) return;
+  try {
+    await postJSON('/api/contractors/' + editing.id + '/archive', {});
+    closeModal('editModal');
+    showMsg('msg', 'ok', 'Removed ' + name + '.');
+    await reload();
+  } catch (e) { showMsg('editMsg', 'err', e.message); }
+}
+
+// ── from the phone ──────────────────────────────────────────────────────────
+async function addFromPhone() {
+  // Android Chrome (and iOS with Safari's Contact Picker flag on) can open the
+  // phone's contacts directly. Everyone else picks a .vcf contact card.
+  if (navigator.contacts && navigator.contacts.select) {
+    try {
+      const picked = await navigator.contacts.select(['name', 'tel', 'email'], {multiple: false});
+      if (!picked || !picked.length) return;
+      const p = picked[0];
+      openEditor(null, {
+        contact_name: (p.name || [])[0] || '',
+        phone: (p.tel || [])[0] || '',
+        email: (p.email || [])[0] || '',
+      }, 'phone');
+      return;
+    } catch (e) { /* fall through to the card file */ }
+  }
+  document.getElementById('phoneModal').classList.add('active');
+}
+
+async function readCard(input) {
+  const f = input.files && input.files[0];
+  input.value = '';
+  if (!f) return;
+  closeModal('phoneModal');
+  const fd = new FormData();
+  fd.append('file', f);
+  try {
+    const res = await fetch('/api/contractors/read-contact', {method: 'POST', body: fd, credentials: 'same-origin'});
+    const data = await res.json().catch(() => ({error: 'Could not read that file.'}));
+    if (!res.ok || data.error) throw new Error(data.error || 'Could not read that file.');
+    const cs = data.contacts || [];
+    if (cs.length === 1) { openEditor(null, cs[0], 'phone'); return; }
+    bulkContacts = cs;
+    const list = document.getElementById('bulkList');
+    list.innerHTML = '';
+    cs.forEach(c => list.appendChild(el('div', null,
+      [c.contact_name, c.company, c.phone].filter(Boolean).join(' · '))));
+    document.getElementById('bulkTitle').textContent = 'Add these ' + cs.length + ' contacts?';
+    document.getElementById('bulkTrades').value = '';
+    showMsg('bulkMsg', '', '');
+    document.getElementById('bulkModal').classList.add('active');
+  } catch (e) { showMsg('msg', 'err', e.message); }
+}
+
+async function saveBulk() {
+  const btn = document.getElementById('bulkBtn');
+  btn.disabled = true;
+  try {
+    const d = await postJSON('/api/contractors/bulk',
+      {contacts: bulkContacts, trades: document.getElementById('bulkTrades').value});
+    closeModal('bulkModal');
+    const c = d.counts || {};
+    showMsg('msg', 'ok', 'Added ' + (c.created || 0) + ', updated ' + (c.updated || 0) +
+      (c.unchanged ? ', ' + c.unchanged + ' already here' : '') + '. Open each one to add trades and notes.');
+    await reload();
+  } catch (e) { showMsg('bulkMsg', 'err', e.message); }
+  finally { btn.disabled = false; }
+}
+
+// ── spreadsheet ─────────────────────────────────────────────────────────────
+async function importSheet(input) {
+  const f = input.files && input.files[0];
+  input.value = '';
+  if (!f) return;
+  showMsg('msg', 'info', 'Importing ' + f.name + '…');
+  const fd = new FormData();
+  fd.append('file', f);
+  try {
+    const res = await fetch('/api/contractors/import', {method: 'POST', body: fd, credentials: 'same-origin'});
+    const data = await res.json().catch(() => ({error: 'Import failed (' + res.status + ').'}));
+    if (!res.ok || data.error) throw new Error(data.error || 'Import failed.');
+    const c = data.counts || {};
+    let text = 'Imported ' + f.name + ': ' + (c.created || 0) + ' new, ' + (c.updated || 0) + ' updated, ' +
+      (c.unchanged || 0) + ' already up to date.';
+    if ((data.warnings || []).length) text += ' ' + data.warnings.join(' ');
+    showMsg('msg', 'ok', text);
+    await reload();
+  } catch (e) { showMsg('msg', 'err', e.message); }
+}
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') ['editModal', 'phoneModal', 'bulkModal'].forEach(closeModal);
+});
+
+buildFilters();
+render();
+</script>
+</body>
+</html>
