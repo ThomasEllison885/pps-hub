@@ -66,11 +66,16 @@
   details.row > summary { display:flex; gap:10px; align-items:center; padding:7px 14px 7px 26px; font-size:13px; }
   .dot { width:8px; height:8px; border-radius:50%; flex:none; }
   .dot.red { background:var(--red); } .dot.amber { background:#E0A100; }
-  .rd { color:var(--gray-mid); width:58px; flex:none; white-space:nowrap; }
+  .rd { color:var(--gray-mid); width:96px; flex:none; white-space:nowrap; }
   .ri { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .rj { color:var(--gray-mid); max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .rp { width:70px; text-align:right; flex:none; }
   .rx { width:70px; text-align:right; color:var(--red); flex:none; }
+  .rs, .gp { width:96px; text-align:right; color:var(--green); font-weight:600; flex:none; white-space:nowrap; }
+  .sum .save { color:var(--green); }
+  .ctrl .gap { margin-left:10px; }
+  .tag { font-size:11px; padding:1px 7px; border-radius:999px; background:var(--light-bg); color:var(--dark-blue); flex:none; }
+  .note { font-size:12.5px; color:#8a5a00; background:var(--amber-light); padding:4px 8px; border-radius:var(--radius-sm); margin-top:4px; }
   .det { padding:4px 14px 12px 44px; font-size:13px; display:flex; flex-direction:column; gap:6px; }
   .det .links { display:flex; gap:14px; font-size:12.5px; }
 </style>
@@ -126,22 +131,30 @@
 
   {# ── Price flags ── #}
   {% if view == 'alerts' %}
+    {% macro flags_url(status=alert_filter, by=alert_by, m=alert_min|int, sort=alert_sort, special=alert_special) -%}
+/materials?view=alerts&status={{ status }}&by={{ by }}&min={{ m }}&sort={{ sort }}&special={{ special }}
+    {%- endmacro %}
     <div class="tabs" style="margin-top:-6px;">
       {% for k, label in [('open','Open'), ('expected','Expected'), ('called','Called the supplier'), ('wrong_job','Wrong job'), ('all','All')] %}
-      <a class="tab {% if alert_filter == k %}on{% endif %}" style="font-size:12.5px;padding:5px 11px;" href="/materials?view=alerts&status={{ k }}&by={{ alert_by }}&min={{ alert_min|int }}">{{ label }}</a>
+      <a class="tab {% if alert_filter == k %}on{% endif %}" style="font-size:12.5px;padding:5px 11px;" href="{{ flags_url(status=k) }}">{{ label }}</a>
       {% endfor %}
     </div>
-    {% set qs = 'view=alerts&status=' ~ alert_filter %}
     <div class="ctrl">
-      <span class="muted">Group by</span>
+      <span class="muted">Sort</span>
+      <a class="chip {% if alert_sort == 'savings' %}on{% endif %}" href="{{ flags_url(sort='savings') }}">Biggest savings</a>
+      <a class="chip {% if alert_sort == 'newest' %}on{% endif %}" href="{{ flags_url(sort='newest') }}">Newest</a>
+      <span class="muted gap">Group by</span>
       {% for k, label in alert_groups %}
-      <a class="chip {% if alert_by == k %}on{% endif %}" href="/materials?{{ qs }}&by={{ k }}&min={{ alert_min|int }}">{{ label }}</a>
+      <a class="chip {% if alert_by == k %}on{% endif %}" href="{{ flags_url(by=k) }}">{{ label }}</a>
       {% endfor %}
-      <span class="muted" style="margin-left:10px;">Show</span>
+    </div>
+    <div class="ctrl">
+      <span class="muted">Show</span>
       {% for m, label in [(0,'All'), (5,'Over $5'), (25,'Over $25')] %}
-      <a class="chip {% if alert_min|int == m %}on{% endif %}" href="/materials?{{ qs }}&by={{ alert_by }}&min={{ m }}">{{ label }}</a>
+      <a class="chip {% if alert_min|int == m %}on{% endif %}" href="{{ flags_url(m=m) }}">{{ label }}</a>
       {% endfor %}
-      <span class="sum"><b>{{ alerts|length }}</b> flags · <b>{{ money(alerts_extra) }}</b> over</span>
+      <a class="chip {% if alert_special == 'hide' %}on{% endif %}" href="{{ flags_url(special=('show' if alert_special == 'hide' else 'hide')) }}" title="Hide flags where the cheaper price was another account's or job's special (PRC) price">Hide other accounts' special prices</a>
+      <span class="sum"><b>{{ alerts|length }}</b> flags · <b>{{ money(alerts_extra, 0) }}</b> over · <b class="save">~{{ money(alerts_potential, 0) }}/yr</b> potential</span>
     </div>
     {% if groups %}
     <div class="glist">
@@ -151,7 +164,8 @@
           <span class="gt">{% if g.by == 'date' %}{{ g.title|et }}{% else %}{{ g.title }}{% endif %}</span>
           <span class="gs">{{ g.sub }}</span>
           <span class="gn">{{ g.flags|length }} flag{% if g.flags|length != 1 %}s{% endif %}</span>
-          <span class="gx">{{ money(g.extra) }}</span>
+          <span class="gx" title="Over on these purchases">{{ money(g.extra, 0) }}</span>
+          <span class="gp" title="Potential savings a year at what we buy">~{{ money(g.potential, 0) }}/yr</span>
         </summary>
         <div class="rows">
           {% for a in g.flags %}
@@ -161,19 +175,26 @@
               <span class="rd">{{ a.doc_date|et }}</span>
               <span class="ri">{{ a.description or a.item_key }}</span>
               {% if g.by != 'job' %}<span class="rj">{{ a.job_name or ('PO ' ~ (a.po_raw or 'blank')) }}</span>{% endif %}
+              {% if a.price_type == 'special' %}<span class="tag">Special</span>{% elif a.price_type == 'sale' %}<span class="tag">Sale</span>{% endif %}
               <span class="rp">{{ money(a.unit_paid) }}</span>
               <span class="rx">+{{ money(a.extra) }}</span>
+              <span class="rs">~{{ money(a.potential, 0) }}/yr</span>
             </summary>
             <div class="det">
-              <div><span class="pill {% if a.kind == 'price_jump' %}red{% else %}amber{% endif %}">{{ a.label }}</span>
-                {% if a.kind == 'price_jump' %}
-                  was {{ money(a.detail.prev_price) }} last time, <span class="up">+{{ '%.0f'|format(a.detail.pct * 100) }}%</span>
-                  {% if a.detail.elsewhere %}· {{ money(a.detail.elsewhere.other_price) }} at {{ a.detail.elsewhere.other_supplier }} {{ a.detail.elsewhere.other_store }} ({{ a.detail.elsewhere.other_date }}){% endif %}
+              <div><span class="pill {% if a.kind == 'cheaper_elsewhere' %}amber{% else %}red{% endif %}">{{ a.label }}</span>
+                {% if a.kind == 'special_missing' %}
+                  {{ money(a.detail.prev_price) }} special price here on {{ a.detail.prev_date }}; {{ money(a.unit_paid) }} this time, <span class="up">+{{ '%.0f'|format(a.detail.pct * 100) }}%</span>. Ask the store to apply the job/PRC price.
+                {% elif a.kind == 'price_jump' %}
+                  {% if a.price_type == 'special' %}Special price{% else %}List price{% endif %} was {{ money(a.detail.prev_price) }} on {{ a.detail.prev_date }}, now {{ money(a.unit_list if a.price_type != 'special' else a.unit_paid) }}, <span class="up">+{{ '%.0f'|format(a.detail.pct * 100) }}%</span>
                 {% else %}
                   {{ money(a.detail.other_price) }} at {{ a.detail.other_supplier }} {{ a.detail.other_store }} on {{ a.detail.other_date }}, {{ '%.0f'|format(a.detail.pct * 100) }}% less
+                  {% if a.detail.other_special %}<div class="note">That was a special (job/PRC) price on another account or job{% if a.detail.other_job %} ({{ a.detail.other_job }}){% endif %}. It may not apply here.</div>{% endif %}
                 {% endif %}
+                {% if a.detail.elsewhere %}<div class="muted">Also {{ money(a.detail.elsewhere.other_price) }} at {{ a.detail.elsewhere.other_supplier }} {{ a.detail.elsewhere.other_store }} ({{ a.detail.elsewhere.other_date }}){% if a.detail.elsewhere.other_special %}, a special price elsewhere{% endif %}.</div>{% endif %}
+                {% if a.price_type == 'sale' %}<div class="muted">We paid a sale price on this one ({{ '%g'|format(a.discount_pct|float) if a.discount_pct else '' }}% off list {{ money(a.unit_list) }}).</div>{% endif %}
               </div>
-              <div class="muted">{{ a.supplier }} {{ a.store }} · {{ a.doc_number }} · PO {{ a.po_raw or 'blank' }} · {{ a.sku }}{% if a.model %} · {{ a.model }}{% endif %} · qty {{ qtyf(a.qty) }}{% if a.pm %} · PM {{ a.pm }}{% endif %}</div>
+              <div class="muted">Bought about {{ qtyf(a.year_qty) }} in the last year, so {{ money(a.per_unit) }} a unit is about {{ money(a.potential, 0) }} a year.</div>
+              <div class="muted">{{ a.supplier }} {{ a.store }}{% if a.sw_job %} · SW job {{ a.sw_job }}{% endif %} · {{ a.doc_number }} · PO {{ a.po_raw or 'blank' }} · {{ a.sku }}{% if a.model %} · {{ a.model }}{% endif %} · qty {{ qtyf(a.qty) }}{% if a.pm %} · PM {{ a.pm }}{% endif %}</div>
               <div class="links">
                 <a href="/materials?view=item&key={{ a.item_key|urlencode }}">Price history for this item</a>
                 {% if a.job_id %}<a href="/materials?view=job&id={{ a.job_id }}">All materials on this job</a>{% endif %}

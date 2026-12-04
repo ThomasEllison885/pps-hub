@@ -180,7 +180,14 @@ _SW_ROW_RE = re.compile(
 )
 # "DISCOUNT (% 15.00)   -7.50" and "DISCOUNT ($)   -574.60" (a pricing
 # accommodation). On a credit invoice the discount prints positive.
-_SW_DISCOUNT_RE = re.compile(r'DISCOUNT\s*\((?:%\s*[\d.]+|\$)\)\s+(-?[\d,]+\.\d{2})')
+_SW_DISCOUNT_RE = re.compile(
+    r'DISCOUNT\s*\((?:%\s*(?P<pct>[\d.]+)|(?P<usd>\$))\)\s+(?P<amt>-?[\d,]+\.\d{2})')
+# How a line was priced. SW prints a percent discount for a sale or promo
+# ("DISCOUNT (% 15.00)") and a dollar discount for job or PRC (price record
+# card) pricing ("DISCOUNT ($)" then "Pricing Accommodation").
+PRICE_LIST = 'list'
+PRICE_SALE = 'sale'
+PRICE_SPECIAL = 'special'
 _SW_SIZE_RE = re.compile(r'^(EACH|\d+(?:\.\d+)?\s*(?:GAL|GL|QT|QUART|PINT|OZ|LB|IN|INCH|FT))$', re.I)
 _SW_SALES_RE = re.compile(r'^\d{2,5}-\d{3,6}$')
 
@@ -256,6 +263,7 @@ def parse_sherwin(text):
             'total': None,
             'lines': [],
             'notes': [],
+            'price_book': '',
         }
         m = re.search(r'No\.\s+(\d{8,})', block)
         doc['doc_number'] = m.group(1) if m else ''
@@ -269,6 +277,12 @@ def parse_sherwin(text):
             doc['store_location'] = f'{m.group(1).strip()}, {city}'
         m = re.search(r'ACCOUNT:\s*([\d-]+)', block)
         doc['account'] = m.group(1) if m else ''
+        # "JOB 1 PPS - CINCINNATI-DAYTON": the SW job on the account. Prices
+        # are set per account and job, so this is the price book a line is
+        # compared within.
+        m = re.search(r'^\s*JOB\s+(\d+)\s+(\S.*?)\s*$', block.split('SALES NUMBER', 1)[0], re.M)
+        doc['sw_job'] = f'{m.group(1)} {m.group(2)}' if m else ''
+        doc['price_book'] = f"SW {doc['account']} job {m.group(1)}" if m else f"SW {doc['account']}"
         m = re.search(r'PO#\s*(.+)', block)
         if m:
             doc['po_raw'] = re.sub(r'\s{2,}.*$', '', m.group(1).strip())
@@ -295,8 +309,13 @@ def parse_sherwin(text):
                 continue
             dm = _SW_DISCOUNT_RE.search(line)
             if dm and last is not None:
-                d = money(dm.group(1))
+                d = money(dm.group('amt'))
                 last['discount'] = (last['discount'] or Decimal('0')) + d if d is not None else last['discount']
+                if dm.group('usd'):
+                    last['price_type'] = PRICE_SPECIAL
+                elif last['price_type'] != PRICE_SPECIAL:
+                    last['price_type'] = PRICE_SALE
+                    last['discount_pct'] = money(dm.group('pct'))
                 continue
             cm = re.search(r'Color:\s*(.+)', line)
             if cm and last is not None:
@@ -319,6 +338,8 @@ def parse_sherwin(text):
                 'unit_list': money(rm.group('price')),
                 'value': money(rm.group('value')),
                 'discount': None,
+                'price_type': PRICE_LIST,
+                'discount_pct': None,
             }
             doc['lines'].append(last)
         for ln in doc['lines']:

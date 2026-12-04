@@ -111,9 +111,15 @@ EMAIL_RECENT_DAYS = 3
 
 KIND_PRICE_JUMP = 'price_jump'
 KIND_ELSEWHERE = 'cheaper_elsewhere'
+KIND_SPECIAL_MISSING = 'special_missing'
+# Bump when the parser learns something old rows lack; the next sync then
+# clears documents and flags and reads the mail again. 2: price books and
+# list / sale / special pricing per line.
+PARSE_VERSION = 2
 ALERT_LABELS = {
     KIND_PRICE_JUMP: 'Price went up',
     KIND_ELSEWHERE: 'Cheaper at another store',
+    KIND_SPECIAL_MISSING: 'Special price not applied',
 }
 ALERT_STATUSES = {
     'open': 'Open',
@@ -261,6 +267,13 @@ def init_tables(cur):
             jobs_refreshed_at TIMESTAMPTZ
         )
     ''')
+    # 2026-12-04: price books (SW account + job) and how each line was priced
+    # (list, sale/promo, special/PRC), so flags compare like with like.
+    cur.execute("ALTER TABLE materials_docs ADD COLUMN IF NOT EXISTS price_book TEXT NOT NULL DEFAULT ''")
+    cur.execute("ALTER TABLE materials_docs ADD COLUMN IF NOT EXISTS sw_job TEXT NOT NULL DEFAULT ''")
+    cur.execute("ALTER TABLE materials_lines ADD COLUMN IF NOT EXISTS price_type TEXT NOT NULL DEFAULT 'list'")
+    cur.execute("ALTER TABLE materials_lines ADD COLUMN IF NOT EXISTS discount_pct NUMERIC(6,2)")
+    cur.execute("ALTER TABLE materials_sync_status ADD COLUMN IF NOT EXISTS parse_version INTEGER NOT NULL DEFAULT 0")
 
 
 # ── Matching ────────────────────────────────────────────────────────────────
@@ -345,6 +358,8 @@ def cheaper_elsewhere(price, qty, others):
         'other_store': best.get('store') or '',
         'other_supplier': best.get('supplier') or '',
         'other_date': str(best.get('doc_date') or ''),
+        'other_special': bool(best.get('special_elsewhere')),
+        'other_job': best.get('sw_job') or '',
     }
 
 
@@ -537,15 +552,16 @@ def save_document(conn, doc, message_id, filename, pdf_sha):
         '''INSERT INTO materials_docs
            (source_key, message_id, filename, supplier, kind, doc_number, doc_date,
             store_number, store_location, account, po_raw, po_norm,
-            subtotal, tax, total, lines_total, notes)
-           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            subtotal, tax, total, lines_total, notes, price_book, sw_job)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
            ON CONFLICT (source_key) DO NOTHING RETURNING id''',
         (source_key, message_id or '', filename or '', doc.get('supplier') or '',
          doc.get('kind') or '', doc.get('doc_number') or '', doc.get('doc_date'),
          doc.get('store_number') or '', doc.get('store_location') or '',
          doc.get('account') or '', (doc.get('po_raw') or '')[:200],
          (doc.get('po_norm') or '')[:80], doc.get('subtotal'), doc.get('tax'),
-         doc.get('total'), doc.get('lines_total'), ' '.join(doc.get('notes') or [])),
+         doc.get('total'), doc.get('lines_total'), ' '.join(doc.get('notes') or []),
+         (doc.get('price_book') or doc.get('supplier') or '')[:120], (doc.get('sw_job') or '')[:120]),
     )
     row = cur.fetchone()
     if not row:
@@ -555,12 +571,12 @@ def save_document(conn, doc, message_id, filename, pdf_sha):
         cur.execute(
             '''INSERT INTO materials_lines
                (doc_id, line_no, item_key, sku, model, description, size, color,
-                qty, unit_list, unit_paid, discount, line_total)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)''',
+                qty, unit_list, unit_paid, discount, line_total, price_type, discount_pct)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)''',
             (doc_id, i, ln.get('item_key') or '', ln.get('sku') or '', ln.get('model') or '',
              (ln.get('description') or '')[:300], ln.get('size') or '', (ln.get('color') or '')[:120],
              ln.get('qty'), ln.get('unit_list'), ln.get('unit_paid'), ln.get('discount'),
-             ln.get('line_total')),
+             ln.get('line_total'), ln.get('price_type') or 'list', ln.get('discount_pct')),
         )
     return True
 
@@ -671,11 +687,42 @@ def rematch(conn):
 # ── Flags, in date order ────────────────────────────────────────────────────
 
 
+def compare_price(row):
+    """What a purchase says about the store's regular price for us.
+
+    A sale or promo (a percent discount) is temporary, so the list price is
+    what we would pay next time. A special (job or PRC) price is the price
+    for that account and job. Otherwise what we paid.
+    """
+    if row.get('price_type') == 'sale' and row.get('unit_list') is not None:
+        return row['unit_list']
+    return row.get('unit_paid')
+
+
+def book_price(row):
+    """The price a line is compared by inside its own price book: the special
+    price when there is one, else the list price (so a sale ending is not a
+    price increase), else what we paid."""
+    if row.get('price_type') == 'special':
+        return row.get('unit_paid')
+    return row.get('unit_list') if row.get('unit_list') is not None else row.get('unit_paid')
+
+
 def check_alerts(conn):
-    """Work out flags for lines not yet checked. Returns how many were made."""
+    """Work out flags for lines not yet checked. Returns how many were made.
+
+    Like is compared with like:
+    - Within one price book (an SW account + job, or a Home Depot), the last
+      purchase of the item. A list price that went up is a price jump; a sale
+      that ended is not. A special price last time and none this time is
+      "special price not applied".
+    - Against other stores and price books in the last 180 days, by their
+      regular price (sale prices are not held against us). A special price
+      from another account or job is named as such, since it may not apply.
+    """
     lines = _q(conn, '''
-        SELECT l.id, l.item_key, l.qty, l.unit_paid, d.doc_date, d.supplier, d.store_number,
-               d.store_location, d.kind
+        SELECT l.id, l.item_key, l.qty, l.unit_list, l.unit_paid, l.price_type, d.doc_date,
+               d.supplier, d.store_number, d.store_location, d.kind, d.price_book
         FROM materials_lines l JOIN materials_docs d ON d.id = l.doc_id
         WHERE NOT l.alert_checked
         ORDER BY d.doc_date NULLS LAST, l.id''')
@@ -685,35 +732,50 @@ def check_alerts(conn):
         if ln['kind'] in PURCHASE_KINDS and ln['kind'] != 'credit' and ln['unit_paid'] is not None \
                 and ln['doc_date'] is not None and (ln['qty'] or 0) > 0 and ln['item_key']:
             prev = _q(conn, '''
-                SELECT l.unit_paid FROM materials_lines l JOIN materials_docs d ON d.id = l.doc_id
+                SELECT l.unit_list, l.unit_paid, l.price_type, d.doc_date
+                FROM materials_lines l JOIN materials_docs d ON d.id = l.doc_id
                 WHERE l.item_key = %s AND l.id <> %s AND d.kind IN ('invoice','receipt')
+                  AND d.price_book = %s
                   AND l.qty > 0 AND d.doc_date < %s AND d.doc_date >= %s
                 ORDER BY d.doc_date DESC, l.id DESC LIMIT 1''',
-                (ln['item_key'], ln['id'], ln['doc_date'], ln['doc_date'] - timedelta(days=HISTORY_DAYS)),
+                (ln['item_key'], ln['id'], ln['price_book'] or '', ln['doc_date'],
+                 ln['doc_date'] - timedelta(days=HISTORY_DAYS)),
                 one=True)
-            jump = price_jump(prev['unit_paid'] if prev else None, ln['unit_paid'], ln['qty'])
+            kind = detail = None
+            if prev:
+                if prev['price_type'] == 'special' and ln['price_type'] != 'special':
+                    miss = price_jump(prev['unit_paid'], ln['unit_paid'], ln['qty'])
+                    if miss:
+                        kind, detail = KIND_SPECIAL_MISSING, dict(miss, prev_price=float(prev['unit_paid']),
+                                                                  prev_date=str(prev['doc_date']))
+                else:
+                    jump = price_jump(book_price(prev), book_price(ln), ln['qty'])
+                    if jump:
+                        kind, detail = KIND_PRICE_JUMP, dict(jump, prev_price=float(book_price(prev)),
+                                                             prev_date=str(prev['doc_date']),
+                                                             prev_type=prev['price_type'])
             others = _q(conn, '''
-                SELECT l.unit_paid, d.supplier, d.store_number, d.store_location, d.doc_date
+                SELECT l.unit_list, l.unit_paid, l.price_type, d.supplier, d.store_number,
+                       d.store_location, d.doc_date, d.price_book, d.sw_job
                 FROM materials_lines l JOIN materials_docs d ON d.id = l.doc_id
-                WHERE l.item_key = %s AND d.kind IN ('invoice','receipt') AND l.qty > 0
-                  AND d.store_number <> %s AND d.doc_date <= %s AND d.doc_date >= %s''',
-                (ln['item_key'], ln['store_number'] or '', ln['doc_date'],
-                 ln['doc_date'] - timedelta(days=ELSEWHERE_DAYS)))
+                WHERE l.item_key = %s AND d.kind IN ('invoice','receipt') AND l.qty > 0 AND l.id <> %s
+                  AND (d.store_number <> %s OR d.price_book <> %s)
+                  AND d.doc_date <= %s AND d.doc_date >= %s''',
+                (ln['item_key'], ln['id'], ln['store_number'] or '', ln['price_book'] or '',
+                 ln['doc_date'], ln['doc_date'] - timedelta(days=ELSEWHERE_DAYS)))
             for o in others:
                 o['store'] = store_label(o)
+                o['unit_paid'] = compare_price(o)
+                o['special_elsewhere'] = (o['price_type'] == 'special' and o['price_book'] != ln['price_book'])
             cheaper = cheaper_elsewhere(ln['unit_paid'], ln['qty'], others)
-            # One flag per purchase. When both apply, it is a price jump that
-            # also names the cheaper store, not two rows saying one thing.
-            if jump:
-                jump['prev_price'] = float(prev['unit_paid'])
-                if cheaper:
-                    jump['elsewhere'] = cheaper
-                kind, detail = KIND_PRICE_JUMP, jump
+            # One flag per purchase. When both apply, it is the price-book
+            # flag that also names the cheaper store, not two rows.
+            if kind and cheaper:
+                detail['elsewhere'] = cheaper
             elif cheaper:
                 kind, detail = KIND_ELSEWHERE, cheaper
-            else:
-                kind = None
             if kind:
+                detail['price_type'] = ln['price_type']
                 cur.execute(
                     'INSERT INTO materials_alerts (line_id, kind, item_key, detail) VALUES (%s,%s,%s,%s) '
                     'ON CONFLICT (line_id, kind) DO NOTHING',
@@ -777,7 +839,17 @@ def run_sync(get_db_fn, *, budget_seconds=80, force_jobs=False, fetch_jobs_fn=No
                 result['jobs_error'] = f'monday: {type(exc).__name__}'
                 print(f'materials: job refresh failed: {type(exc).__name__}: {exc}')
 
-        # 2. Mail.
+        # 2. Mail. A parser upgrade clears what the old parser saved and
+        # reads the mail again (only mail on or after read_from()).
+        if int(status.get('parse_version') or 0) < PARSE_VERSION:
+            _q(conn, 'DELETE FROM materials_alerts')
+            _q(conn, 'DELETE FROM materials_lines')
+            _q(conn, 'DELETE FROM materials_docs')
+            _q(conn, 'DELETE FROM materials_messages')
+            _q(conn, 'UPDATE materials_sync_status SET read_since = NULL, parse_version = %s WHERE id = 1',
+               (PARSE_VERSION,))
+            conn.commit()
+            status['read_since'] = None
         since = status.get('read_since')
         if since:
             since = since - timedelta(days=OVERLAP_DAYS)
@@ -901,12 +973,19 @@ def list_alerts(conn, status='open', limit=1000):
     rows = _q(conn, '''
         SELECT a.id, a.kind, a.item_key, a.detail, a.status, a.status_by, a.status_at, a.created_at,
                l.description, l.sku, l.model, l.size, l.qty, l.unit_paid, l.line_total,
+               l.unit_list, l.price_type, l.discount_pct,
                d.id AS doc_id, d.supplier, d.store_number, d.store_location, d.doc_date, d.doc_number,
-               d.po_raw, d.job_id, j.name AS job_name, j.pm, j.url AS job_url
+               d.po_raw, d.job_id, d.sw_job, j.name AS job_name, j.pm, j.url AS job_url,
+               COALESCE(y.year_qty, 0) AS year_qty
         FROM materials_alerts a
         JOIN materials_lines l ON l.id = a.line_id
         JOIN materials_docs d ON d.id = l.doc_id
         LEFT JOIN materials_jobs j ON j.job_id = d.job_id
+        LEFT JOIN (SELECT l2.item_key, SUM(l2.qty) AS year_qty
+                   FROM materials_lines l2 JOIN materials_docs d2 ON d2.id = l2.doc_id
+                   WHERE d2.kind IN ('invoice','receipt') AND l2.qty > 0
+                     AND d2.doc_date >= CURRENT_DATE - 365
+                   GROUP BY l2.item_key) y ON y.item_key = a.item_key
         WHERE (%s = 'all' OR a.status = %s)
         ORDER BY d.doc_date DESC NULLS LAST, a.id DESC LIMIT %s''', (status, status, limit))
     for r in rows:
@@ -916,23 +995,38 @@ def list_alerts(conn, status='open', limit=1000):
             r['detail'] = {}
         r['store'] = store_label(r)
         r['label'] = ALERT_LABELS.get(r['kind'], r['kind'])
+        # Potential savings: the gap per unit on this purchase times how
+        # much of the item we bought in the last year.
+        extra = float(r['detail'].get('extra') or 0)
+        qty = abs(float(r['qty'] or 0))
+        per_unit = extra / qty if qty else 0
+        r['per_unit'] = per_unit
+        r['potential'] = per_unit * max(float(r['year_qty'] or 0), qty)
     return rows
 
 
 ALERT_GROUPS = (('job', 'Job'), ('date', 'Date'), ('item', 'Item'), ('supplier', 'Store'))
 
 
-def group_alerts(alerts, by='job', min_extra=0):
+def group_alerts(alerts, by='job', min_extra=0, sort='savings', skip_special=False):
     """Price flags folded into groups for the page: one row per job (or
-    purchase date, item, store), with the flag count and dollars over, newest
-    group first. Each flag keeps its own row inside its group."""
+    purchase date, item, store), with the flag count, dollars over on these
+    purchases, and potential savings a year. Biggest savings first, or
+    newest first. Each flag keeps its own row inside its group.
+
+    ``skip_special`` drops "cheaper elsewhere" flags whose cheaper price was
+    another account's or job's special price, which may not apply here.
+    """
     groups = {}
     order = []
     kept = []
     for a in alerts:
-        extra = float((a.get('detail') or {}).get('extra') or 0)
-        a['extra'] = extra
-        if min_extra and extra < min_extra:
+        d = a.get('detail') or {}
+        a['extra'] = float(d.get('extra') or 0)
+        a.setdefault('potential', a['extra'])
+        if min_extra and a['extra'] < min_extra:
+            continue
+        if skip_special and a.get('kind') == KIND_ELSEWHERE and d.get('other_special'):
             continue
         kept.append(a)
         if by == 'date':
@@ -947,18 +1041,30 @@ def group_alerts(alerts, by='job', min_extra=0):
             title = a.get('job_name') or f"No job (PO {a.get('po_raw') or 'blank'})"
             sub = f"PM {a['pm']}" if a.get('pm') else ''
         if key not in groups:
-            groups[key] = {'key': key, 'title': title, 'sub': sub, 'by': by,
-                           'flags': [], 'extra': 0.0, 'last': a.get('doc_date')}
+            groups[key] = {'key': key, 'title': title, 'sub': sub, 'by': by, 'flags': [],
+                           'extra': 0.0, 'potential': 0.0, 'last': a.get('doc_date'), '_items': {}}
             order.append(key)
         g = groups[key]
         g['flags'].append(a)
-        g['extra'] += extra
+        g['extra'] += a['extra']
+        # Potential is a yearly figure per item, so an item flagged twice in
+        # one group counts once (its larger figure).
+        item = a.get('item_key')
+        if a['potential'] > g['_items'].get(item, 0):
+            g['_items'][item] = a['potential']
         if a.get('doc_date') and (not g['last'] or a['doc_date'] > g['last']):
             g['last'] = a['doc_date']
     out = [groups[k] for k in order]
-    if by != 'date':
-        # Biggest money first, then newest.
-        out.sort(key=lambda g: (-round(g['extra'], 2), str(g['last'] or '')), reverse=False)
+    for g in out:
+        g['potential'] = sum(g.pop('_items').values())
+        if sort == 'savings':
+            g['flags'].sort(key=lambda a: -a['potential'])
+    if by == 'date':
+        pass  # already newest first
+    elif sort == 'savings':
+        out.sort(key=lambda g: -g['potential'])
+    else:
+        out.sort(key=lambda g: str(g['last'] or ''), reverse=True)
     return out, kept
 
 
@@ -1118,7 +1224,10 @@ def build_alert_email(alerts, unmatched_count, hub_url):
         det = a.get('detail') or {}
         what = a.get('description') or a.get('item_key')
         job = a.get('job_name') or f"no job (PO {a.get('po_raw') or 'blank'})"
-        if a['kind'] == KIND_PRICE_JUMP:
+        if a['kind'] == KIND_SPECIAL_MISSING:
+            why = (f"${a['unit_paid']:,.2f} vs the ${det.get('prev_price', 0):,.2f} special (job/PRC) price "
+                   f"last time; ask the store to apply it")
+        elif a['kind'] == KIND_PRICE_JUMP:
             why = (f"${a['unit_paid']:,.2f} vs ${det.get('prev_price', 0):,.2f} last time "
                    f"(+{det.get('pct', 0) * 100:.0f}%, ${det.get('extra', 0):,.2f} more on this line)")
             other = det.get('elsewhere')
@@ -1129,6 +1238,8 @@ def build_alert_email(alerts, unmatched_count, hub_url):
             why = (f"${a['unit_paid']:,.2f} here vs ${det.get('other_price', 0):,.2f} at "
                    f"{det.get('other_supplier', '')} {det.get('other_store', '')} "
                    f"({det.get('pct', 0) * 100:.0f}% less)")
+            if det.get('other_special'):
+                why += ' (a special price on another account or job, may not apply)'
         where = f"{a['supplier']} {a['store']}, {a['doc_date']}"
         lines.append(f"- {a['label']}: {what}. {why}. {where}. Job: {job}.")
         rows.append(
@@ -1227,8 +1338,17 @@ def register_routes(app, get_db_fn, users, require_login, is_leadership_fn,
                     min_extra = float(request.args.get('min') or 0)
                 except ValueError:
                     min_extra = 0
+                sort = 'newest' if request.args.get('sort') == 'newest' else 'savings'
+                skip_special = request.args.get('special') == 'hide'
                 alerts = list_alerts(conn, request.args.get('status') or 'open')
-                ctx['groups'], ctx['alerts'] = group_alerts(alerts, by, min_extra)
+                ctx['groups'], ctx['alerts'] = group_alerts(alerts, by, min_extra, sort, skip_special)
+                ctx['alert_sort'] = sort
+                ctx['alert_special'] = 'hide' if skip_special else 'show'
+                # Potential across everything shown, one figure per item.
+                per_item = {}
+                for a in ctx['alerts']:
+                    per_item[a['item_key']] = max(per_item.get(a['item_key'], 0), a['potential'])
+                ctx['alerts_potential'] = sum(per_item.values())
                 ctx['alert_by'] = by
                 ctx['alert_min'] = min_extra
                 ctx['alert_groups'] = ALERT_GROUPS

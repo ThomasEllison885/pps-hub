@@ -426,11 +426,12 @@ def test_sync_end_to_end(monkeypatch):
         assert m.counts(conn)['unmatched'] == 0
         job, docs, lines = m.job_detail(conn, 101)
         assert len(docs) == 2
-        # The N95 masks went from 34.00 (after 15%) to 42.49: flagged, in date order
-        # even though the September invoice was read second.
+        # The N95 masks' list price went from 40.00 to 49.99 (both bought at
+        # 15% off): flagged, in date order even though the September invoice
+        # was read second. Compared by list price, so a sale is not a jump.
         alerts = m.list_alerts(conn)
         assert [(a['kind'], a['description']) for a in alerts] == [('price_jump', '8511 N95 RESP 15PK')]
-        assert alerts[0]['detail']['prev_price'] == 34.0
+        assert alerts[0]['detail']['prev_price'] == 40.0
         # Credits net out on the Willows job.
         _, wdocs, _ = m.job_detail(conn, 102)
         assert sum(d['lines_total'] for d in wdocs) == Decimal('-27.86')
@@ -460,3 +461,114 @@ def test_group_alerts_by_job_item_and_min():
     assert len(kept) == 3
     groups, _ = m.group_alerts([dict(r) for r in rows], 'date')
     assert [len(g['flags']) for g in groups] == [2, 1, 1]
+
+
+SW_PRICING_TEXT = """\
+          THE SHERWIN-WILLIAMS CO.
+          70 WALNUT ST
+          DAYTON OH 45402 2257
+                                                                                Store 701217
+          ACCOUNT: 5266-2429-1
+                                                                                Fax: (937) 223-4111                         No. 12105107201226
+                                                                                JOB 7 VPW ELEVATOR
+                                                                                                                            PO# AP26448
+          PPS - CINCINNATI-DAYTON                                                                                           DATE: 12/03/2026
+SALES NUMBER            SIZE       PRODUCT        DESCRIPTION                                                               QTY        PRICE    VALUE
+     154-0939          EACH        383565         +3 JT COMP 4.5G PAIL                                                         3        26.95     80.85
+    6514-01143         EACH                       8511 N95 RESP 15PK                                                           1        49.99     49.99
+                                                  DISCOUNT (% 15.00)                                                                              -7.50
+     413-1637          EACH        PRPD-100       SANDING PAD 100 GRIT                                                       18          1.59     28.62
+                                                  DISCOUNT ($)                                                                                   -26.82
+                                                  Pricing Accommodation
+.
+                                                                                                   SUBTOTAL BEFORE TAX                           125.14
+                                                                                                   CHARGE                                       $125.14
+"""
+
+
+def test_sw_price_book_and_price_types():
+    import receipts_parse as rp
+    (doc,) = rp.parse_sherwin(SW_PRICING_TEXT)
+    assert doc['price_book'] == 'SW 5266-2429-1 job 7'
+    assert doc['sw_job'] == '7 VPW ELEVATOR'
+    types = [(l['description'], l['price_type']) for l in doc['lines']]
+    assert types == [('+3 JT COMP 4.5G PAIL', 'list'), ('8511 N95 RESP 15PK', 'sale'),
+                     ('SANDING PAD 100 GRIT', 'special')]
+    assert float(doc['lines'][1]['discount_pct']) == 15.0
+
+
+def test_compare_and_book_prices():
+    from decimal import Decimal as D
+    sale = {'price_type': 'sale', 'unit_list': D('49.99'), 'unit_paid': D('42.49')}
+    special = {'price_type': 'special', 'unit_list': D('1.59'), 'unit_paid': D('0.10')}
+    plain = {'price_type': 'list', 'unit_list': D('26.95'), 'unit_paid': D('26.95')}
+    # Someone else's sale is not held against us; their special price is.
+    assert m.compare_price(sale) == D('49.99')
+    assert m.compare_price(special) == D('0.10')
+    # Inside a price book a sale ending is not a price jump.
+    assert m.book_price(sale) == D('49.99') and m.book_price(plain) == D('26.95')
+    assert m.price_jump(m.book_price(sale), m.book_price(plain), 1) is None
+
+
+def test_group_alerts_sorts_by_potential_and_hides_other_special():
+    from datetime import date
+    def a(i, job, item, extra, pot, d, special=False, kind='cheaper_elsewhere'):
+        return {'id': i, 'kind': kind, 'job_id': job, 'job_name': f'Job {job}', 'pm': '', 'po_raw': '',
+                'item_key': item, 'description': item, 'sku': '', 'supplier': 'SW', 'store': '#1',
+                'doc_date': d, 'potential': pot, 'detail': {'extra': extra, 'other_special': special}}
+    rows = [a(1, 1, 'tape', 2, 10, date(2026, 12, 3)), a(2, 2, 'paint', 30, 900, date(2026, 11, 1)),
+            a(3, 2, 'paint', 20, 900, date(2026, 11, 5)), a(4, 3, 'rags', 9, 400, date(2026, 12, 2), True)]
+    groups, kept = m.group_alerts([dict(r) for r in rows], 'job')
+    assert [g['title'] for g in groups] == ['Job 2', 'Job 3', 'Job 1']
+    assert groups[0]['potential'] == 900          # one item flagged twice counts once
+    groups, _ = m.group_alerts([dict(r) for r in rows], 'job', sort='newest')
+    assert [g['title'] for g in groups] == ['Job 1', 'Job 3', 'Job 2']
+    groups, kept = m.group_alerts([dict(r) for r in rows], 'job', skip_special=True)
+    assert 'Job 3' not in [g['title'] for g in groups] and len(kept) == 3
+
+
+@pytest.mark.skipif(not DB_URL, reason='needs TEST_DATABASE_URL')
+def test_flags_respect_sales_and_special_pricing():
+    import psycopg2
+    from decimal import Decimal as D
+    conn = psycopg2.connect(DB_URL)
+    cur = conn.cursor()
+    for t in ('materials_alerts', 'materials_lines', 'materials_docs', 'materials_messages',
+              'materials_jobs', 'materials_po_map', 'materials_supplier_prices', 'materials_sync_status'):
+        cur.execute(f'DROP TABLE IF EXISTS {t} CASCADE')
+    m.init_tables(cur)
+    conn.commit()
+    n = [0]
+
+    def doc(day, store, book, lines):
+        n[0] += 1
+        m.save_document(conn, {
+            'supplier': 'Sherwin-Williams', 'kind': 'invoice', 'doc_number': f'9{n[0]:011d}',
+            'doc_date': date(2026, 11, day), 'store_number': store, 'price_book': book,
+            'sw_job': book[-1], 'lines': [dict(sku=k, item_key='SW:' + k, description=k, qty=D(q),
+                                               unit_list=D(lst), unit_paid=D(paid), price_type=t)
+                                          for k, q, lst, paid, t in lines]}, f'<{n[0]}@x>', 'a.pdf', str(n[0]))
+
+    A, B = 'SW 1 job 1', 'SW 1 job 2'
+    # Pads: special price 0.10 on job 1, then full list 1.59 on job 1 -> special not applied.
+    doc(2, '701', A, [('PAD', 18, '1.59', '0.10', 'special')])
+    doc(9, '701', A, [('PAD', 18, '1.59', '1.59', 'list')])
+    # Masks: 30% sale, then regular list -> no flag (sale ended).
+    doc(3, '701', A, [('N95', 2, '49.99', '34.99', 'sale')])
+    doc(10, '701', A, [('N95', 2, '49.99', '49.99', 'list')])
+    # Primer: another store on a sale; we paid list -> not cheaper "elsewhere".
+    doc(4, '702', A, [('PRIMER', 5, '30.00', '21.00', 'sale')])
+    doc(11, '701', A, [('PRIMER', 5, '30.00', '30.00', 'list')])
+    # Caulk: job 2's special price is lower -> flagged, marked as another job's special.
+    doc(5, '702', B, [('CAULK', 10, '8.00', '5.00', 'special')])
+    doc(12, '701', A, [('CAULK', 10, '8.00', '8.00', 'list')])
+    conn.commit()
+    m.check_alerts(conn)
+    conn.commit()
+    got = {a['item_key']: a for a in m.list_alerts(conn)}
+    assert set(got) == {'SW:PAD', 'SW:CAULK'}
+    assert got['SW:PAD']['kind'] == 'special_missing' and got['SW:PAD']['detail']['prev_price'] == 0.1
+    assert got['SW:CAULK']['kind'] == 'cheaper_elsewhere' and got['SW:CAULK']['detail']['other_special']
+    # Potential: 1.49 a pad x 36 pads bought this year.
+    assert round(got['SW:PAD']['potential'], 2) == round(1.49 * 36, 2)
+    conn.close()
