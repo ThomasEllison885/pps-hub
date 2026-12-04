@@ -90,6 +90,10 @@ IMAP_FOLDERS = ('"[Gmail]/All Mail"', 'INBOX')
 DEFAULT_LOOKBACK_DAYS = 400
 # Re-read a few days before the last run, in case a message was delayed.
 OVERLAP_DAYS = 3
+# Never read mail older than this. receipts@ is Derek's old account renamed,
+# so it still holds his own mail; only what arrived after the switch matters.
+# Forwarded history still counts: a forward is dated the day it was sent.
+DEFAULT_READ_FROM = date(2026, 11, 1)
 MAX_PDF_BYTES = 15 * 1024 * 1024
 
 # Production boards whose jobs a PO can match. The 2027 board holds jobs sold
@@ -389,6 +393,15 @@ def suggest_suppliers(history, quotes, today=None):
 
 
 _IMAP_MONTHS = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')
+
+
+def read_from():
+    """Oldest mail date the sync reads (MATERIALS_READ_FROM, YYYY-MM-DD)."""
+    raw = (os.environ.get('MATERIALS_READ_FROM') or '').strip()
+    try:
+        return date.fromisoformat(raw) if raw else DEFAULT_READ_FROM
+    except ValueError:
+        return DEFAULT_READ_FROM
 
 
 def imap_date(d):
@@ -771,13 +784,20 @@ def run_sync(get_db_fn, *, budget_seconds=80, force_jobs=False, fetch_jobs_fn=No
         else:
             lookback = int(os.environ.get('MATERIALS_LOOKBACK_DAYS') or DEFAULT_LOOKBACK_DAYS)
             since = (now - timedelta(days=lookback)).date()
+        floor = read_from()
+        if since < floor:
+            since = floor
+        # Old rows from before the floor (Derek's mail) hold no documents:
+        # drop them so his senders and subjects do not sit in the Hub.
+        _q(conn, 'DELETE FROM materials_messages WHERE docs = 0 AND received_at < %s', (floor,))
+        conn.commit()
         box = (open_mailbox_fn or _open_mailbox)()
         finished = True
         try:
             typ, data = box.search(None, 'SINCE', imap_date(since))
             nums = (data[0] or b'').split() if typ == 'OK' else []
             seen = {r['message_id'] for r in _q(conn, 'SELECT message_id FROM materials_messages')}
-            for num in nums:
+            for num in reversed(nums):  # newest first
                 if time.monotonic() - started > budget_seconds:
                     finished = False
                     break
@@ -816,7 +836,11 @@ def run_sync(get_db_fn, *, budget_seconds=80, force_jobs=False, fetch_jobs_fn=No
                             result['lines'] += len(doc.get('lines') or [])
                 _q(conn, '''INSERT INTO materials_messages (message_id, received_at, sender, subject, pdfs, docs, note)
                             VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (message_id) DO NOTHING''',
-                   (mid, received, sender[:200], subject[:300], len(pdfs), saved, '; '.join(notes)[:300]))
+                   (mid, received, sender[:200],
+                    # Keep the subject only for mail with a PDF; the rest is
+                    # ordinary mail that has no business in the Hub.
+                    subject[:300] if pdfs else '',
+                    len(pdfs), saved, '; '.join(notes)[:300]))
                 conn.commit()
                 seen.add(mid)
                 result['messages'] += 1
