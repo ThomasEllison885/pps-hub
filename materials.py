@@ -410,6 +410,24 @@ def suggest_suppliers(history, quotes, today=None):
 _IMAP_MONTHS = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')
 
 
+def message_ids(box, nums, chunk=500):
+    """{message number: Message-ID} for ``nums``, fetched in batches."""
+    out = {}
+    for i in range(0, len(nums), chunk):
+        part = nums[i:i + chunk]
+        typ, data = box.fetch(b','.join(part).decode(), '(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])')
+        if typ != 'OK':
+            continue
+        for item in data or []:
+            if not isinstance(item, tuple) or len(item) < 2:
+                continue
+            nm = re.match(rb'\s*(\d+)', item[0] or b'')
+            mm = re.search(rb'<[^>]+>', item[1] or b'')
+            if nm and mm:
+                out[nm.group(1)] = mm.group(0).decode('utf-8', errors='replace')
+    return out
+
+
 def read_from():
     """Oldest mail date the sync reads (MATERIALS_READ_FROM, YYYY-MM-DD)."""
     raw = (os.environ.get('MATERIALS_READ_FROM') or '').strip()
@@ -869,18 +887,19 @@ def run_sync(get_db_fn, *, budget_seconds=80, force_jobs=False, fetch_jobs_fn=No
             typ, data = box.search(None, 'SINCE', imap_date(since))
             nums = (data[0] or b'').split() if typ == 'OK' else []
             seen = {r['message_id'] for r in _q(conn, 'SELECT message_id FROM materials_messages')}
-            for num in reversed(nums):  # newest first
+            # Message-IDs for every message in one round trip per 500, not
+            # one per message: with a few thousand messages the one-by-one
+            # check used the whole call before reaching new mail (found
+            # 2026-12-04: 100+ calls that each read nothing).
+            mids = message_ids(box, nums)
+            todo = [n for n in reversed(nums)  # newest first
+                    if mids.get(n, f'imap:{n.decode()}') not in seen]
+            for num in todo:
                 if time.monotonic() - started > budget_seconds:
                     finished = False
                     break
-                typ, head = box.fetch(num, '(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])')
-                mid = ''
-                if typ == 'OK' and head and isinstance(head[0], tuple):
-                    m = re.search(rb'<[^>]+>', head[0][1] or b'')
-                    mid = m.group(0).decode('utf-8', errors='replace') if m else ''
-                if not mid:
-                    mid = f'imap:{num.decode()}'
-                if mid in seen:
+                mid = mids.get(num) or f'imap:{num.decode()}'
+                if mid in seen:  # the same message twice (e.g. in two labels)
                     continue
                 typ, raw = box.fetch(num, '(BODY.PEEK[])')
                 if typ != 'OK' or not raw or not isinstance(raw[0], tuple):

@@ -362,11 +362,21 @@ class FakeBox:
     def search(self, *_):
         return 'OK', [b' '.join(str(i + 1).encode() for i in range(len(self.messages)))]
 
+    header_fetches = 0
+
     def fetch(self, num, what):
-        raw = self.messages[int(num) - 1]
+        if isinstance(num, bytes):
+            num = num.decode()
         if 'HEADER.FIELDS' in what:
-            mid = re.search(rb'Message-ID: (<[^>]+>)', raw).group(1)
-            return 'OK', [(b'h', b'Message-ID: ' + mid + b'\r\n')]
+            # Like Gmail: one tuple per message, then b')'.
+            self.header_fetches += 1
+            out = []
+            for n in str(num).split(','):
+                mid = re.search(rb'Message-ID: (<[^>]+>)', self.messages[int(n) - 1]).group(1)
+                out += [(n.encode() + b' (BODY[HEADER.FIELDS (MESSAGE-ID)] {60}',
+                         b'Message-ID: ' + mid + b'\r\n\r\n'), b')']
+            return 'OK', out
+        raw = self.messages[int(num) - 1]
         return 'OK', [(b'b', raw)]
 
     def close(self):
@@ -572,3 +582,13 @@ def test_flags_respect_sales_and_special_pricing():
     # Potential: 1.49 a pad x 36 pads bought this year.
     assert round(got['SW:PAD']['potential'], 2) == round(1.49 * 36, 2)
     conn.close()
+
+
+def test_message_ids_one_round_trip():
+    box = FakeBox([_mail(f'<m{i}@x>', 'a.pdf') for i in range(7)])
+    nums = [str(i + 1).encode() for i in range(7)]
+    got = m.message_ids(box, nums)
+    assert got[b'3'] == '<m2@x>' and len(got) == 7 and box.header_fetches == 1
+    box2 = FakeBox([_mail(f'<m{i}@x>', 'a.pdf') for i in range(7)])
+    m.message_ids(box2, nums, chunk=3)
+    assert box2.header_fetches == 3

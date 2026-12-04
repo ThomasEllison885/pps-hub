@@ -233,10 +233,8 @@
         <td class="muted">{{ u.first_date|et_fmt('%b %d') if u.first_date else '' }}{% if u.last_date and u.last_date != u.first_date %} – {{ u.last_date|et }}{% endif %}</td>
         <td>
           {% if u.po_norm %}
-          <select class="job" id="job-{{ loop.index }}">
+          <select class="job" id="job-{{ loop.index }}" onfocus="fillJobs(this)" onmousedown="fillJobs(this)">
             <option value="">Pick the job…</option>
-            <option value="0">Not a job (shop stock, tools)</option>
-            {% for j in jobs %}<option value="{{ j.job_id }}">{{ j.name }}{% if j.proposal_number %} — {{ j.proposal_number }}{% endif %}</option>{% endfor %}
           </select>
           <button class="smallbtn" onclick="assignPo({{ u.po_norm|tojson }}, 'job-{{ loop.index }}')">Save</button>
           {% else %}<span class="muted">No PO on these. Ask the store to add the proposal number next time.</span>{% endif %}
@@ -245,6 +243,12 @@
       {% endfor %}
     </table></div>
     {% else %}<div class="empty">Every purchase is tied to a job.</div>{% endif %}
+    {# One copy of the job list, copied into a row's menu when it is opened
+       (one copy per row made this page 4 MB). #}
+    <select id="job-options" hidden>
+      <option value="0">Not a job (shop stock, tools)</option>
+      {% for j in jobs %}<option value="{{ j.job_id }}">{{ j.name }}{% if j.proposal_number %} — {{ j.proposal_number }}{% endif %}</option>{% endfor %}
+    </select>
 
     {% if po_docs %}
     <h3 style="margin:20px 0 8px;font-size:15px;color:var(--dark-blue);">Purchases with PO "{{ po_docs[0].po_raw or '(blank)' }}"</h3>
@@ -399,6 +403,13 @@ function setAlert(id, status) {
   post('/api/materials/alerts/' + id, { status: status })
     .then(function () { var row = document.getElementById('alert-' + id); if (row) row.style.opacity = '0.4'; })
     .catch(function (e) { showErr(e.message); });
+}
+function fillJobs(sel) {
+  if (sel.dataset.filled) return;
+  var src = document.getElementById('job-options');
+  if (!src) return;
+  for (var i = 0; i < src.options.length; i++) sel.appendChild(src.options[i].cloneNode(true));
+  sel.dataset.filled = '1';
 }
 function assignPo(po, selId) {
   var v = document.getElementById(selId).value;
