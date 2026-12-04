@@ -897,7 +897,7 @@ def counts(conn):
     return row or {}
 
 
-def list_alerts(conn, status='open', limit=200):
+def list_alerts(conn, status='open', limit=1000):
     rows = _q(conn, '''
         SELECT a.id, a.kind, a.item_key, a.detail, a.status, a.status_by, a.status_at, a.created_at,
                l.description, l.sku, l.model, l.size, l.qty, l.unit_paid, l.line_total,
@@ -917,6 +917,49 @@ def list_alerts(conn, status='open', limit=200):
         r['store'] = store_label(r)
         r['label'] = ALERT_LABELS.get(r['kind'], r['kind'])
     return rows
+
+
+ALERT_GROUPS = (('job', 'Job'), ('date', 'Date'), ('item', 'Item'), ('supplier', 'Store'))
+
+
+def group_alerts(alerts, by='job', min_extra=0):
+    """Price flags folded into groups for the page: one row per job (or
+    purchase date, item, store), with the flag count and dollars over, newest
+    group first. Each flag keeps its own row inside its group."""
+    groups = {}
+    order = []
+    kept = []
+    for a in alerts:
+        extra = float((a.get('detail') or {}).get('extra') or 0)
+        a['extra'] = extra
+        if min_extra and extra < min_extra:
+            continue
+        kept.append(a)
+        if by == 'date':
+            key, title, sub = str(a.get('doc_date') or ''), a.get('doc_date'), ''
+        elif by == 'item':
+            key, title, sub = a.get('item_key'), a.get('description') or a.get('item_key'), a.get('sku') or ''
+        elif by == 'supplier':
+            key = f"{a.get('supplier')} {a.get('store')}"
+            title, sub = key, ''
+        else:
+            key = a.get('job_id') or f"po:{a.get('po_raw') or ''}"
+            title = a.get('job_name') or f"No job (PO {a.get('po_raw') or 'blank'})"
+            sub = f"PM {a['pm']}" if a.get('pm') else ''
+        if key not in groups:
+            groups[key] = {'key': key, 'title': title, 'sub': sub, 'by': by,
+                           'flags': [], 'extra': 0.0, 'last': a.get('doc_date')}
+            order.append(key)
+        g = groups[key]
+        g['flags'].append(a)
+        g['extra'] += extra
+        if a.get('doc_date') and (not g['last'] or a['doc_date'] > g['last']):
+            g['last'] = a['doc_date']
+    out = [groups[k] for k in order]
+    if by != 'date':
+        # Biggest money first, then newest.
+        out.sort(key=lambda g: (-round(g['extra'], 2), str(g['last'] or '')), reverse=False)
+    return out, kept
 
 
 def unmatched(conn):
@@ -1177,7 +1220,19 @@ def register_routes(app, get_db_fn, users, require_login, is_leadership_fn,
             ctx['status'] = sync_status(conn)
             ctx['counts'] = counts(conn)
             if view == 'alerts':
-                ctx['alerts'] = list_alerts(conn, request.args.get('status') or 'open')
+                by = request.args.get('by') or 'job'
+                if by not in dict(ALERT_GROUPS):
+                    by = 'job'
+                try:
+                    min_extra = float(request.args.get('min') or 0)
+                except ValueError:
+                    min_extra = 0
+                alerts = list_alerts(conn, request.args.get('status') or 'open')
+                ctx['groups'], ctx['alerts'] = group_alerts(alerts, by, min_extra)
+                ctx['alert_by'] = by
+                ctx['alert_min'] = min_extra
+                ctx['alert_groups'] = ALERT_GROUPS
+                ctx['alerts_extra'] = sum(a['extra'] for a in ctx['alerts'])
                 ctx['alert_filter'] = request.args.get('status') or 'open'
             elif view == 'unmatched':
                 ctx['unmatched'] = unmatched(conn)

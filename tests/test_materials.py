@@ -442,3 +442,21 @@ def test_sync_end_to_end(monkeypatch):
         assert m.send_new_alerts(get_db, {}, lambda *a: True, 'https://hub', today=date(2026, 12, 4)) == 0
     finally:
         conn.close()
+
+
+def test_group_alerts_by_job_item_and_min():
+    from datetime import date
+    def a(i, job, item, extra, d):
+        return {'id': i, 'job_id': job, 'job_name': f'Job {job}' if job else None, 'pm': 'James',
+                'po_raw': 'X1', 'item_key': item, 'description': item, 'sku': '', 'supplier': 'SW',
+                'store': '#1', 'doc_date': d, 'detail': {'extra': extra}}
+    rows = [a(1, 7, 'rags', 1.3, date(2026, 12, 1)), a(2, 7, 'film', 4.2, date(2026, 12, 1)),
+            a(3, 9, 'rags', 30.0, date(2026, 11, 23)), a(4, None, 'rags', 2.0, date(2026, 11, 20))]
+    groups, kept = m.group_alerts([dict(r) for r in rows], 'job')
+    assert [g['title'] for g in groups] == ['Job 9', 'Job 7', 'No job (PO X1)']
+    assert groups[1]['extra'] == pytest.approx(5.5) and len(groups[1]['flags']) == 2
+    groups, kept = m.group_alerts([dict(r) for r in rows], 'item', min_extra=2)
+    assert {g['title']: len(g['flags']) for g in groups} == {'rags': 2, 'film': 1}
+    assert len(kept) == 3
+    groups, _ = m.group_alerts([dict(r) for r in rows], 'date')
+    assert [len(g['flags']) for g in groups] == [2, 1, 1]
