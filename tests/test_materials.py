@@ -592,3 +592,60 @@ def test_message_ids_one_round_trip():
     box2 = FakeBox([_mail(f'<m{i}@x>', 'a.pdf') for i in range(7)])
     m.message_ids(box2, nums, chunk=3)
     assert box2.header_fetches == 3
+
+
+@pytest.mark.skipif(not DB_URL, reason='needs TEST_DATABASE_URL')
+def test_estimate_builder_prices_lines():
+    import psycopg2
+    from decimal import Decimal as D
+    conn = psycopg2.connect(DB_URL)
+    cur = conn.cursor()
+    for t in ('materials_estimate_lines', 'materials_estimates', 'materials_alerts', 'materials_lines',
+              'materials_docs', 'materials_messages', 'materials_jobs', 'materials_po_map',
+              'materials_supplier_prices', 'materials_sync_status'):
+        cur.execute(f'DROP TABLE IF EXISTS {t} CASCADE')
+    m.init_tables(cur)
+    conn.commit()
+    today = date.today()
+    for i, (store, lst, paid, kind) in enumerate([('701', '30.00', '30.00', 'list'),
+                                                  ('702', '28.00', '19.60', 'sale'),
+                                                  ('703', '27.50', '27.50', 'list')]):
+        m.save_document(conn, {'supplier': 'Sherwin-Williams', 'kind': 'invoice', 'doc_number': f'1{i:011d}',
+                               'doc_date': today - timedelta(days=10 + i), 'store_number': store,
+                               'lines': [dict(sku='P1', item_key='SW:P1', description='SUPERPAINT SAT', size='1 GAL',
+                                              qty=D(5), unit_list=D(lst), unit_paid=D(paid), price_type=kind)]},
+                        f'<{i}@x>', 'a.pdf', str(i))
+    conn.commit()
+    # A sale at store 702 counts at its list price (28.00); 703 at 27.50 is best.
+    bp = m.best_price(conn, 'SW:P1')
+    assert bp['price'] == D('27.5000') and bp['store'].startswith('#703')
+    assert m.search_items(conn, 'superpaint')[0]['price'] == 27.5
+
+    est = m.create_estimate(conn, 'Willows Bldg 4', None, 'thomas_ellison')
+    m.add_estimate_line(conn, est, 'SW:P1', '', '12', '')
+    m.add_estimate_line(conn, est, '', 'Dumpster', '1', '450')
+    m.add_estimate_line(conn, est, '', 'Mystery item', '2', '')
+    e, lines, summary = m.estimate_detail(conn, est)
+    assert e['name'] == 'Willows Bldg 4'
+    assert [ln['description'] for ln in lines] == ['SUPERPAINT SAT', 'Dumpster', 'Mystery item']
+    assert lines[0]['amount'] == D('330.00') and lines[0]['unit'] == '1 GAL'
+    assert summary['total'] == D('780.00') and summary['unpriced'] == 1
+    assert summary['by_place'][0]['place'] == 'Price typed in'
+    # A typed price beats the best price; clearing it goes back.
+    m.update_estimate_line(conn, lines[0]['id'], {'price': '25'})
+    _, lines, summary = m.estimate_detail(conn, est)
+    assert lines[0]['amount'] == D('300.00')
+    m.update_estimate_line(conn, lines[0]['id'], {'price': ''})
+    m.update_estimate_line(conn, lines[2]['id'], {'delete': True})
+    _, lines, summary = m.estimate_detail(conn, est)
+    assert summary['total'] == D('780.00') and len(lines) == 2 and summary['unpriced'] == 0
+    csv_text = m.estimate_csv(*m.estimate_detail(conn, est))
+    assert 'SUPERPAINT SAT' in csv_text and '780.00' in csv_text
+    with pytest.raises(ValueError):
+        m.add_estimate_line(conn, est, '', '', '1', '')
+    with pytest.raises(ValueError):
+        m.add_estimate_line(conn, est, '', 'Tape', '-1', '')
+    assert [x['name'] for x in m.list_estimates(conn)] == ['Willows Bldg 4']
+    m.update_estimate(conn, est, {'archived': True})
+    assert m.list_estimates(conn) == []
+    conn.close()

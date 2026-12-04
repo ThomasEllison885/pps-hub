@@ -267,6 +267,34 @@ def init_tables(cur):
             jobs_refreshed_at TIMESTAMPTZ
         )
     ''')
+    # Estimates: a material list for a new job, priced at today's best
+    # price from what we have paid (or a price typed in).
+    cur.execute('''
+        CREATE TABLE IF NOT EXISTS materials_estimates (
+            id SERIAL PRIMARY KEY,
+            name TEXT NOT NULL DEFAULT '',
+            job_id BIGINT,
+            notes TEXT NOT NULL DEFAULT '',
+            created_by TEXT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            archived BOOLEAN NOT NULL DEFAULT FALSE
+        )
+    ''')
+    cur.execute('''
+        CREATE TABLE IF NOT EXISTS materials_estimate_lines (
+            id SERIAL PRIMARY KEY,
+            estimate_id INTEGER NOT NULL REFERENCES materials_estimates(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL DEFAULT 0,
+            item_key TEXT NOT NULL DEFAULT '',
+            description TEXT NOT NULL DEFAULT '',
+            unit TEXT NOT NULL DEFAULT '',
+            qty NUMERIC(12,3) NOT NULL DEFAULT 1,
+            price NUMERIC(12,4),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+    ''')
+    cur.execute('CREATE INDEX IF NOT EXISTS materials_estimate_lines_est_idx ON materials_estimate_lines (estimate_id)')
     # 2026-12-04: price books (SW account + job) and how each line was priced
     # (list, sale/promo, special/PRC), so flags compare like with like.
     cur.execute("ALTER TABLE materials_docs ADD COLUMN IF NOT EXISTS price_book TEXT NOT NULL DEFAULT ''")
@@ -1206,6 +1234,211 @@ def job_choices(conn):
                        ORDER BY (group_title ILIKE '%%completed%%'), name''')
 
 
+# ── Estimates ───────────────────────────────────────────────────────────────
+
+
+def item_history(conn, item_key, days=HISTORY_DAYS):
+    rows = _q(conn, '''
+        SELECT l.unit_paid, l.unit_list, l.price_type, l.description, l.size, d.doc_date, d.supplier,
+               d.store_number, d.store_location
+        FROM materials_lines l JOIN materials_docs d ON d.id = l.doc_id
+        WHERE l.item_key = %s AND d.kind IN ('invoice','receipt') AND l.qty > 0
+          AND d.doc_date >= CURRENT_DATE - %s
+        ORDER BY d.doc_date DESC, l.id DESC''', (item_key, days))
+    for r in rows:
+        r['store'] = store_label(r)
+        # A sale is temporary: estimate at the regular price, not the sale one.
+        r['unit_paid'] = compare_price(r)
+    return rows
+
+
+def best_price(conn, item_key):
+    """Today's best price for an item: the suggested supplier (lowest recent
+    price among stores we buy it from, sales counted at list) and, if lower,
+    an entered quote from a new supplier. None when we have no price."""
+    history = item_history(conn, item_key)
+    quotes = _q(conn, '''SELECT * FROM materials_supplier_prices WHERE item_key = %s AND NOT archived
+                         ORDER BY entered_at DESC''', (item_key,))
+    current, new = suggest_suppliers(history, quotes)
+    out = None
+    if current:
+        out = {'price': current['price'], 'supplier': current['supplier'], 'store': current['store'],
+               'date': current['doc_date'], 'source': 'paid'}
+    if new and (out is None or Decimal(new['price']) < out['price']):
+        out = {'price': Decimal(new['price']), 'supplier': new['supplier'], 'store': '',
+               'date': new.get('entered_at'), 'source': new.get('source') or 'quote'}
+    return out
+
+
+def search_items(conn, query, limit=15):
+    """Items we have bought, for the estimate builder: best price and where."""
+    query = (query or '').strip()
+    if len(query) < 2:
+        return []
+    rows = items_summary(conn, query, limit=limit)
+    out = []
+    for r in rows:
+        bp = best_price(conn, r['item_key'])
+        out.append({'item_key': r['item_key'], 'description': r['description'] or r['item_key'],
+                    'size': r['size'] or '', 'supplier': r['supplier'] or '', 'times': r['times'],
+                    'price': float(bp['price']) if bp else None,
+                    'where': f"{bp['supplier']} {bp['store']}".strip() if bp else ''})
+    return out
+
+
+def list_estimates(conn):
+    return _q(conn, '''
+        SELECT e.*, j.name AS job_name, COUNT(l.id) AS lines
+        FROM materials_estimates e
+        LEFT JOIN materials_jobs j ON j.job_id = e.job_id
+        LEFT JOIN materials_estimate_lines l ON l.estimate_id = e.id
+        WHERE NOT e.archived
+        GROUP BY e.id, j.name ORDER BY e.updated_at DESC''')
+
+
+def create_estimate(conn, name, job_id, user_key):
+    name = (name or '').strip()[:200]
+    if not name:
+        raise ValueError('Give the estimate a name.')
+    row = _q(conn, '''INSERT INTO materials_estimates (name, job_id, created_by) VALUES (%s,%s,%s)
+                      RETURNING id''', (name, int(job_id) if job_id else None, user_key), one=True)
+    conn.commit()
+    return row['id']
+
+
+def update_estimate(conn, est_id, fields):
+    sets, vals = [], []
+    if 'name' in fields:
+        name = (fields.get('name') or '').strip()[:200]
+        if not name:
+            raise ValueError('Give the estimate a name.')
+        sets.append('name = %s'); vals.append(name)
+    if 'job_id' in fields:
+        sets.append('job_id = %s'); vals.append(int(fields['job_id']) if fields.get('job_id') else None)
+    if 'notes' in fields:
+        sets.append('notes = %s'); vals.append((fields.get('notes') or '')[:2000])
+    if 'archived' in fields:
+        sets.append('archived = %s'); vals.append(bool(fields.get('archived')))
+    if not sets:
+        return
+    _q(conn, f"UPDATE materials_estimates SET {', '.join(sets)}, updated_at = NOW() WHERE id = %s",
+       tuple(vals) + (est_id,))
+    conn.commit()
+
+
+def add_estimate_line(conn, est_id, item_key, description, qty, price, unit=''):
+    if not _q(conn, 'SELECT id FROM materials_estimates WHERE id = %s', (est_id,), one=True):
+        raise ValueError('That estimate is gone.')
+    q = _num(qty) if qty not in (None, '') else Decimal('1')
+    if q is None or q <= 0:
+        raise ValueError('The quantity has to be a number above zero.')
+    p = None
+    if price not in (None, ''):
+        p = _num(price)
+        if p is None or p < 0:
+            raise ValueError('The price has to be a number.')
+    item_key = (item_key or '').strip()
+    description = (description or '').strip()
+    if item_key and not description:
+        row = _q(conn, 'SELECT description, size FROM materials_lines WHERE item_key = %s LIMIT 1',
+                 (item_key,), one=True)
+        if row:
+            description = row['description']
+            unit = unit or row['size'] or ''
+    if not item_key and not description:
+        raise ValueError('Pick an item or type what it is.')
+    pos = _q(conn, 'SELECT COALESCE(MAX(position), 0) + 1 AS p FROM materials_estimate_lines WHERE estimate_id = %s',
+             (est_id,), one=True)['p']
+    _q(conn, '''INSERT INTO materials_estimate_lines (estimate_id, position, item_key, description, unit, qty, price)
+                VALUES (%s,%s,%s,%s,%s,%s,%s)''',
+       (est_id, pos, item_key, description[:300], (unit or '')[:40], q, p))
+    _q(conn, 'UPDATE materials_estimates SET updated_at = NOW() WHERE id = %s', (est_id,))
+    conn.commit()
+
+
+def update_estimate_line(conn, line_id, fields):
+    row = _q(conn, 'SELECT estimate_id FROM materials_estimate_lines WHERE id = %s', (line_id,), one=True)
+    if not row:
+        raise ValueError('That line is gone.')
+    if fields.get('delete'):
+        _q(conn, 'DELETE FROM materials_estimate_lines WHERE id = %s', (line_id,))
+    else:
+        if 'qty' in fields:
+            q = _num(fields.get('qty'))
+            if q is None or q <= 0:
+                raise ValueError('The quantity has to be a number above zero.')
+            _q(conn, 'UPDATE materials_estimate_lines SET qty = %s WHERE id = %s', (q, line_id))
+        if 'price' in fields:
+            raw = fields.get('price')
+            p = None if raw in (None, '') else _num(raw)
+            if raw not in (None, '') and (p is None or p < 0):
+                raise ValueError('The price has to be a number.')
+            _q(conn, 'UPDATE materials_estimate_lines SET price = %s WHERE id = %s', (p, line_id))
+    _q(conn, 'UPDATE materials_estimates SET updated_at = NOW() WHERE id = %s', (row['estimate_id'],))
+    conn.commit()
+
+
+def estimate_detail(conn, est_id):
+    """The estimate, its lines priced, totals, and a buy-from list.
+
+    A line's price is the one typed on it, else today's best price for the
+    item (see best_price). Lines with neither are counted as unpriced.
+    """
+    est = _q(conn, '''SELECT e.*, j.name AS job_name FROM materials_estimates e
+                      LEFT JOIN materials_jobs j ON j.job_id = e.job_id WHERE e.id = %s''', (est_id,), one=True)
+    if not est:
+        return None, [], {}
+    lines = _q(conn, '''SELECT * FROM materials_estimate_lines WHERE estimate_id = %s
+                        ORDER BY position, id''', (est_id,))
+    total = Decimal('0')
+    unpriced = 0
+    by_place = {}
+    for ln in lines:
+        bp = best_price(conn, ln['item_key']) if ln['item_key'] else None
+        ln['best'] = bp
+        if ln['price'] is not None:
+            ln['unit_price'], ln['price_from'] = Decimal(ln['price']), 'typed'
+            place = 'Price typed in'
+        elif bp:
+            ln['unit_price'], ln['price_from'] = bp['price'], bp['source']
+            place = f"{bp['supplier']} {bp['store']}".strip()
+        else:
+            ln['unit_price'], ln['price_from'] = None, ''
+            place = 'No price yet'
+        ln['place'] = place
+        if ln['unit_price'] is None:
+            unpriced += 1
+            ln['amount'] = None
+        else:
+            ln['amount'] = (ln['unit_price'] * Decimal(ln['qty'])).quantize(Decimal('0.01'))
+            total += ln['amount']
+        b = by_place.setdefault(place, {'place': place, 'lines': 0, 'amount': Decimal('0')})
+        b['lines'] += 1
+        b['amount'] += ln['amount'] or 0
+    summary = {'total': total, 'unpriced': unpriced,
+               'by_place': sorted(by_place.values(), key=lambda b: -b['amount'])}
+    return est, lines, summary
+
+
+def estimate_csv(est, lines, summary):
+    import csv
+    import io
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(['Estimate', est['name']])
+    if est.get('job_name'):
+        w.writerow(['Job', est['job_name']])
+    w.writerow([])
+    w.writerow(['Item', 'Unit', 'Qty', 'Unit price', 'Amount', 'Buy at', 'Item code'])
+    for ln in lines:
+        w.writerow([ln['description'], ln['unit'], format(float(ln['qty']), 'g'),
+                    '' if ln['unit_price'] is None else f"{ln['unit_price']:.2f}",
+                    '' if ln['amount'] is None else f"{ln['amount']:.2f}", ln['place'], ln['item_key']])
+    w.writerow([])
+    w.writerow(['Total', '', '', '', f"{summary['total']:.2f}"])
+    return buf.getvalue()
+
+
 # ── Alert email ─────────────────────────────────────────────────────────────
 
 
@@ -1388,6 +1621,12 @@ def register_routes(app, get_db_fn, users, require_login, is_leadership_fn,
                 ctx.update(job=job, docs=docs, lines=lines, job_total=total)
             elif view == 'prices':
                 ctx['items'] = items_summary(conn, q)
+            elif view == 'estimates':
+                ctx['estimates'] = list_estimates(conn)
+                ctx['jobs'] = job_choices(conn)
+            elif view == 'estimate':
+                est, lines, summary = estimate_detail(conn, int(request.args.get('id') or 0))
+                ctx.update(est=est, est_lines=lines, est_summary=summary, jobs=job_choices(conn))
             elif view == 'item':
                 key_ = request.args.get('key') or ''
                 history, quotes, current, new = item_detail(conn, key_)
@@ -1470,6 +1709,120 @@ def register_routes(app, get_db_fn, users, require_login, is_leadership_fn,
         record_usage(get_db_fn, key, FEATURE, 'sync_now', '')
         notice = 'synced_more' if result.get('more') else ('synced' if result['ok'] else 'sync_failed')
         return redirect(url_for('materials_page', view=request.form.get('view') or 'alerts', notice=notice))
+
+    # ── Estimates ──
+
+    def _json_conn():
+        conn = get_db_fn()
+        if not conn:
+            return None, (jsonify({'error': 'The Hub database is not answering. Try again in a minute.'}), 503)
+        return conn, None
+
+    @app.route('/api/materials/items')
+    @require_login
+    def materials_item_search():
+        if not can_use(users, _who()):
+            return _deny()
+        conn, err = _json_conn()
+        if err:
+            return err
+        try:
+            return jsonify({'items': search_items(conn, request.args.get('q') or '')})
+        finally:
+            conn.close()
+
+    @app.route('/api/materials/estimates', methods=['POST'])
+    @require_login
+    def materials_estimate_create():
+        key = _who()
+        if not can_use(users, key):
+            return _deny()
+        body = request.get_json(silent=True) or {}
+        conn, err = _json_conn()
+        if err:
+            return err
+        try:
+            est_id = create_estimate(conn, body.get('name'), body.get('job_id'), key)
+        except ValueError as exc:
+            return jsonify({'error': str(exc)}), 400
+        finally:
+            conn.close()
+        record_usage(get_db_fn, key, FEATURE, 'estimate_new', str(est_id))
+        return jsonify({'ok': True, 'id': est_id})
+
+    @app.route('/api/materials/estimates/<int:est_id>', methods=['POST'])
+    @require_login
+    def materials_estimate_update(est_id):
+        key = _who()
+        if not can_use(users, key):
+            return _deny()
+        body = request.get_json(silent=True) or {}
+        conn, err = _json_conn()
+        if err:
+            return err
+        try:
+            update_estimate(conn, est_id, body)
+        except ValueError as exc:
+            return jsonify({'error': str(exc)}), 400
+        finally:
+            conn.close()
+        return jsonify({'ok': True})
+
+    @app.route('/api/materials/estimates/<int:est_id>/lines', methods=['POST'])
+    @require_login
+    def materials_estimate_add_line(est_id):
+        key = _who()
+        if not can_use(users, key):
+            return _deny()
+        body = request.get_json(silent=True) or {}
+        conn, err = _json_conn()
+        if err:
+            return err
+        try:
+            add_estimate_line(conn, est_id, body.get('item_key'), body.get('description'),
+                              body.get('qty'), body.get('price'), body.get('unit') or '')
+        except ValueError as exc:
+            return jsonify({'error': str(exc)}), 400
+        finally:
+            conn.close()
+        return jsonify({'ok': True})
+
+    @app.route('/api/materials/estimate-lines/<int:line_id>', methods=['POST'])
+    @require_login
+    def materials_estimate_line(line_id):
+        key = _who()
+        if not can_use(users, key):
+            return _deny()
+        body = request.get_json(silent=True) or {}
+        conn, err = _json_conn()
+        if err:
+            return err
+        try:
+            update_estimate_line(conn, line_id, body)
+        except ValueError as exc:
+            return jsonify({'error': str(exc)}), 400
+        finally:
+            conn.close()
+        return jsonify({'ok': True})
+
+    @app.route('/materials/estimate/<int:est_id>.csv')
+    @require_login
+    def materials_estimate_csv(est_id):
+        if not can_use(users, _who()):
+            return redirect(url_for('dashboard'))
+        conn = get_db_fn()
+        if not conn:
+            return 'The Hub database is not answering.', 503
+        try:
+            est, lines, summary = estimate_detail(conn, est_id)
+        finally:
+            conn.close()
+        if not est:
+            return 'Not found', 404
+        from flask import Response
+        safe = re.sub(r'[^A-Za-z0-9 _-]+', '', est['name']).strip() or f'estimate-{est_id}'
+        return Response(estimate_csv(est, lines, summary), mimetype='text/csv',
+                        headers={'Content-Disposition': f'attachment; filename="{safe}.csv"'})
 
     @app.route('/api/cron/materials-sync', methods=['POST'])
     def cron_materials_sync():

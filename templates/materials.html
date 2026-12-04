@@ -78,6 +78,19 @@
   .note { font-size:12.5px; color:#8a5a00; background:var(--amber-light); padding:4px 8px; border-radius:var(--radius-sm); margin-top:4px; }
   .det { padding:4px 14px 12px 44px; font-size:13px; display:flex; flex-direction:column; gap:6px; }
   .det .links { display:flex; gap:14px; font-size:12.5px; }
+  .estrow { display:flex; gap:12px; align-items:baseline; padding:11px 14px; border-bottom:1px solid #EEF2F6; text-decoration:none; color:inherit; font-size:14px; }
+  .estrow:hover { background:#F7FAFD; }
+  .est-head { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin:0 0 10px; }
+  .est-title { flex:1; min-width:260px; font-size:20px; font-weight:700; color:var(--dark-blue); border:1px solid transparent; border-radius:var(--radius-sm); padding:4px 6px; font-family:var(--font-body); }
+  .est-title:hover, .est-title:focus { border-color:var(--border); }
+  .est-actions { display:flex; gap:6px; }
+  .est-actions a.smallbtn { text-decoration:none; }
+  .buyrow { display:flex; justify-content:space-between; font-size:13.5px; padding:3px 0; }
+  .results { position:absolute; top:100%; left:0; right:0; z-index:5; background:white; border:1px solid var(--border); border-radius:var(--radius); box-shadow:0 6px 20px rgba(0,0,0,.08); max-height:320px; overflow:auto; }
+  .res { padding:8px 12px; cursor:pointer; font-size:13.5px; border-bottom:1px solid #EEF2F6; }
+  .res:hover { background:#F7FAFD; }
+  input.cell { width:80px; text-align:right; padding:4px 6px; border:1px solid var(--border-light); border-radius:var(--radius-sm); font-family:var(--font-body); font-size:13.5px; }
+  @media print { .pps-header, .tabs, .syncbar, .noprint, .pps-page-sub, .pps-page-title { display:none !important; } input.cell, .est-title { border:none; } }
 </style>
 </head>
 <body>
@@ -125,6 +138,7 @@
     <a class="tab {% if view in ('unmatched',) %}on{% endif %}" href="/materials?view=unmatched">Needs a job<span class="n">{{ counts.unmatched or 0 }}</span></a>
     <a class="tab {% if view in ('jobs','job') %}on{% endif %}" href="/materials?view=jobs">Jobs</a>
     <a class="tab {% if view in ('prices','item') %}on{% endif %}" href="/materials?view=prices">Prices &amp; suppliers</a>
+    <a class="tab {% if view in ('estimates','estimate') %}on{% endif %}" href="/materials?view=estimates">Estimates</a>
   </div>
 
   <div class="msg err" id="err" style="display:none;"></div>
@@ -243,12 +257,6 @@
       {% endfor %}
     </table></div>
     {% else %}<div class="empty">Every purchase is tied to a job.</div>{% endif %}
-    {# One copy of the job list, copied into a row's menu when it is opened
-       (one copy per row made this page 4 MB). #}
-    <select id="job-options" hidden>
-      <option value="0">Not a job (shop stock, tools)</option>
-      {% for j in jobs %}<option value="{{ j.job_id }}">{{ j.name }}{% if j.proposal_number %} — {{ j.proposal_number }}{% endif %}</option>{% endfor %}
-    </select>
 
     {% if po_docs %}
     <h3 style="margin:20px 0 8px;font-size:15px;color:var(--dark-blue);">Purchases with PO "{{ po_docs[0].po_raw or '(blank)' }}"</h3>
@@ -333,6 +341,100 @@
     {% else %}<div class="empty">No items yet{% if q %} matching "{{ q }}"{% endif %}.</div>{% endif %}
   {% endif %}
 
+
+  {# ── Estimates ── #}
+  {% if view == 'estimates' %}
+    <p class="muted">Build a material list for a new job. Pick items we have bought before and the Hub fills in today's best price and where to buy it (sale prices count at regular price). Type anything else in with your own price.</p>
+    <div class="card" style="margin:0 0 14px;">
+      <h3>New estimate</h3>
+      <div class="form-row">
+        <input id="est-name" placeholder="Name (e.g. Morgan – Willows Bldg 4 exterior)" style="min-width:300px;flex:1;">
+        <select class="job" id="est-job" onfocus="fillJobs(this)" onmousedown="fillJobs(this)"><option value="">Job (optional)…</option></select>
+        <button class="pps-btn pps-btn-primary" onclick="newEstimate()">Start</button>
+      </div>
+    </div>
+    {% if estimates %}
+    <div class="glist">
+      {% for e in estimates %}
+      <a class="estrow" href="/materials?view=estimate&id={{ e.id }}">
+        <span class="gt">{{ e.name }}</span>
+        <span class="gs">{{ e.job_name or '' }}</span>
+        <span class="gn">{{ e.lines }} item{% if e.lines != 1 %}s{% endif %}</span>
+        <span class="gs">{{ e.updated_at|et }}</span>
+      </a>
+      {% endfor %}
+    </div>
+    {% else %}<div class="empty">No estimates yet.</div>{% endif %}
+  {% endif %}
+
+  {% if view == 'estimate' %}
+    {% if not est %}<div class="empty">That estimate is gone.</div>{% else %}
+    <div class="est-head">
+      <input id="est-title" class="est-title" value="{{ est.name }}" onchange="saveEstimate({{ est.id }}, {name: this.value})">
+      <div class="est-actions noprint">
+        <a class="smallbtn" href="/materials/estimate/{{ est.id }}.csv">Download CSV</a>
+        <button class="smallbtn" onclick="window.print()">Print</button>
+        <button class="smallbtn" onclick="saveEstimate({{ est.id }}, {archived: true}, '/materials?view=estimates')">Archive</button>
+      </div>
+    </div>
+    <div class="form-row noprint" style="margin:0 0 12px;">
+      <span class="muted">Job</span>
+      <select class="job" id="est-job" onfocus="fillJobs(this)" onmousedown="fillJobs(this)" onchange="saveEstimate({{ est.id }}, {job_id: this.value})">
+        <option value="">{{ est.job_name or 'None' }}</option>
+      </select>
+    </div>
+
+    <div class="cards2">
+      <div class="card"><h3>Estimated materials</h3><div class="big">{{ money(est_summary.total) }}</div>
+        {% if est_summary.unpriced %}<div class="up" style="font-weight:600;">{{ est_summary.unpriced }} item{% if est_summary.unpriced != 1 %}s{% endif %} without a price</div>{% endif %}
+        <div class="muted">Before tax.</div></div>
+      <div class="card"><h3>Where to buy</h3>
+        {% for b in est_summary.by_place %}<div class="buyrow"><span>{{ b.place }} <span class="muted">· {{ b.lines }}</span></span><span>{{ money(b.amount) }}</span></div>{% endfor %}
+        {% if not est_summary.by_place %}<div class="muted">Add items below.</div>{% endif %}
+      </div>
+    </div>
+
+    <div class="card noprint" style="margin:0 0 14px;">
+      <h3>Add an item</h3>
+      <div class="form-row" style="position:relative;">
+        <input id="add-q" placeholder="Search what we buy: SuperPaint, tension band, 6512-36747… or type a new item" autocomplete="off" style="flex:1;min-width:280px;" oninput="searchItems(this.value)">
+        <input id="add-qty" placeholder="Qty" inputmode="decimal" style="width:80px;">
+        <input id="add-price" placeholder="Price (optional)" inputmode="decimal" style="width:130px;">
+        <button class="pps-btn pps-btn-primary" onclick="addLine({{ est.id }})">Add</button>
+        <div id="add-results" class="results" style="display:none;"></div>
+      </div>
+      <div class="muted" id="add-picked" style="margin-top:6px;">Pick a match to use its best price, or leave it unpicked to add your own item.</div>
+    </div>
+
+    {% if est_lines %}
+    <div class="wrap"><table class="t">
+      <tr><th>Item</th><th class="num">Qty</th><th class="num">Unit price</th><th class="num">Amount</th><th>Buy at</th><th class="noprint"></th></tr>
+      {% for ln in est_lines %}
+      <tr>
+        <td>{% if ln.item_key %}<a href="/materials?view=item&key={{ ln.item_key|urlencode }}">{{ ln.description }}</a>{% else %}{{ ln.description }}{% endif %}{% if ln.unit %}<div class="muted">{{ ln.unit }}</div>{% endif %}</td>
+        <td class="num"><input class="cell" value="{{ qtyf(ln.qty) }}" inputmode="decimal" onchange="saveLine({{ ln.id }}, {qty: this.value})"></td>
+        <td class="num"><input class="cell" value="{% if ln.price is not none %}{{ '%.2f'|format(ln.price|float) }}{% endif %}" placeholder="{% if ln.best %}{{ '%.2f'|format(ln.best.price|float) }}{% else %}price{% endif %}" inputmode="decimal" onchange="saveLine({{ ln.id }}, {price: this.value})" title="Leave empty to use the best price">
+          {% if ln.price is not none and ln.best %}<div class="muted">best {{ money(ln.best.price) }}</div>{% endif %}</td>
+        <td class="num">{{ money(ln.amount) }}</td>
+        <td>{{ ln.place }}{% if ln.price_from in ('quote','published') %}<div class="muted">{{ 'Quote' if ln.price_from == 'quote' else 'Published price' }}</div>{% elif ln.best and ln.price is none %}<div class="muted">paid {{ ln.best.date|et }}</div>{% endif %}</td>
+        <td class="noprint"><button class="smallbtn" onclick="saveLine({{ ln.id }}, {delete: true})">Remove</button></td>
+      </tr>
+      {% endfor %}
+      <tr><td colspan="3" style="text-align:right;font-weight:700;">Total</td><td class="num" style="font-weight:700;">{{ money(est_summary.total) }}</td><td colspan="2"></td></tr>
+    </table></div>
+    {% endif %}
+    {% endif %}
+  {% endif %}
+
+  {% if jobs is defined and jobs %}
+    {# One copy of the job list, copied into a menu when it is opened
+       (one copy per row made the Needs a job page 4 MB). #}
+    <select id="job-options" hidden>
+      {% if view == 'unmatched' %}<option value="0">Not a job (shop stock, tools)</option>{% endif %}
+      {% for j in jobs %}<option value="{{ j.job_id }}">{{ j.name }}{% if j.proposal_number %} — {{ j.proposal_number }}{% endif %}</option>{% endfor %}
+    </select>
+  {% endif %}
+
   {% if view == 'item' %}
     {% set first = history[0] if history else None %}
     <h2 style="font-size:18px;color:var(--dark-blue);margin:0 0 4px;">{{ first.description if first else item_key }}</h2>
@@ -402,6 +504,62 @@ function post(url, body) {
 function setAlert(id, status) {
   post('/api/materials/alerts/' + id, { status: status })
     .then(function () { var row = document.getElementById('alert-' + id); if (row) row.style.opacity = '0.4'; })
+    .catch(function (e) { showErr(e.message); });
+}
+function newEstimate() {
+  var name = document.getElementById('est-name').value;
+  post('/api/materials/estimates', { name: name, job_id: document.getElementById('est-job').value })
+    .then(function (j) { location.href = '/materials?view=estimate&id=' + j.id; })
+    .catch(function (e) { showErr(e.message); });
+}
+function saveEstimate(id, body, next) {
+  post('/api/materials/estimates/' + id, body)
+    .then(function () { if (next) location.href = next; else if (body.job_id !== undefined) location.reload(); })
+    .catch(function (e) { showErr(e.message); });
+}
+var picked = null, searchTimer = null;
+function searchItems(q) {
+  picked = null;
+  document.getElementById('add-picked').textContent = 'Pick a match to use its best price, or leave it unpicked to add your own item.';
+  clearTimeout(searchTimer);
+  var box = document.getElementById('add-results');
+  if (q.trim().length < 2) { box.style.display = 'none'; return; }
+  searchTimer = setTimeout(function () {
+    fetch('/api/materials/items?q=' + encodeURIComponent(q), { credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        box.innerHTML = '';
+        (j.items || []).forEach(function (it) {
+          var d = document.createElement('div');
+          d.className = 'res';
+          var price = it.price == null ? 'no recent price' : '$' + it.price.toFixed(2) + ' at ' + it.where;
+          d.innerHTML = '<b></b><span class="muted"></span>';
+          d.firstChild.textContent = it.description + (it.size ? ' · ' + it.size : '');
+          d.lastChild.textContent = '  ' + price;
+          d.onclick = function () {
+            picked = it;
+            document.getElementById('add-q').value = it.description;
+            document.getElementById('add-picked').textContent = 'Using ' + it.description + (it.price == null ? '' : ' at $' + it.price.toFixed(2) + ' (' + it.where + ')') + '.';
+            box.style.display = 'none';
+            document.getElementById('add-qty').focus();
+          };
+          box.appendChild(d);
+        });
+        box.style.display = (j.items || []).length ? 'block' : 'none';
+      });
+  }, 250);
+}
+function addLine(id) {
+  var q = document.getElementById('add-q').value.trim();
+  var body = { qty: document.getElementById('add-qty').value, price: document.getElementById('add-price').value };
+  if (picked) { body.item_key = picked.item_key; } else { body.description = q; }
+  post('/api/materials/estimates/' + id + '/lines', body)
+    .then(function () { location.reload(); })
+    .catch(function (e) { showErr(e.message); });
+}
+function saveLine(id, body) {
+  post('/api/materials/estimate-lines/' + id, body)
+    .then(function () { location.reload(); })
     .catch(function (e) { showErr(e.message); });
 }
 function fillJobs(sel) {
