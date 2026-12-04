@@ -1234,6 +1234,84 @@ def job_choices(conn):
                        ORDER BY (group_title ILIKE '%%completed%%'), name''')
 
 
+# ── What to ask suppliers for ───────────────────────────────────────────────
+
+
+def negotiation_list(conn, supplier='', days=365, limit=60):
+    """Items ranked by what a better price would be worth, for a discount ask.
+
+    Per item over the last ``days``: spend, quantity, how often and at how
+    many stores; our best price, the average we paid, and what paying our
+    best every time would have saved ("paid over our best"). Also annualized
+    spend, since the receipts may cover less than a year. Credits are left
+    out. ``supplier`` filters by name (Sherwin-Williams, Home Depot).
+    """
+    rows = _q(conn, '''
+        SELECT l.item_key, MAX(l.description) AS description, MAX(l.size) AS size,
+               MAX(l.sku) AS sku, MAX(d.supplier) AS supplier,
+               COUNT(*) AS times, COUNT(DISTINCT d.store_number) AS stores,
+               COUNT(DISTINCT d.job_id) AS jobs,
+               SUM(l.qty) AS qty, SUM(l.line_total) AS spend,
+               MIN(l.unit_paid) AS best, MAX(l.unit_paid) AS worst,
+               SUM(CASE WHEN l.price_type = 'special' THEN 1 ELSE 0 END) AS special_times,
+               SUM(CASE WHEN l.price_type = 'sale' THEN 1 ELSE 0 END) AS sale_times,
+               MIN(d.doc_date) AS first_date, MAX(d.doc_date) AS last_date
+        FROM materials_lines l JOIN materials_docs d ON d.id = l.doc_id
+        WHERE d.kind IN ('invoice','receipt') AND l.qty > 0 AND l.unit_paid IS NOT NULL
+          AND l.line_total > 0 AND d.doc_date >= CURRENT_DATE - %s
+          AND (%s = '' OR d.supplier = %s)
+        GROUP BY l.item_key''', (days, supplier or '', supplier or ''))
+    span = _q(conn, '''SELECT MIN(d.doc_date) AS a, MAX(d.doc_date) AS b FROM materials_docs d
+                       WHERE d.kind IN ('invoice','receipt') AND d.doc_date >= CURRENT_DATE - %s
+                         AND (%s = '' OR d.supplier = %s)''', (days, supplier or '', supplier or ''), one=True)
+    covered = 0
+    if span and span['a'] and span['b']:
+        covered = max((span['b'] - span['a']).days + 1, 30)
+    factor = (Decimal(days) / Decimal(covered)) if covered and covered < days else Decimal('1')
+    total = Decimal('0')
+    for r in rows:
+        spend = Decimal(r['spend'] or 0)
+        qty = Decimal(r['qty'] or 0)
+        r['avg'] = (spend / qty) if qty else None
+        r['over_best'] = max(spend - qty * Decimal(r['best'] or 0), Decimal('0')) if qty else Decimal('0')
+        r['year_spend'] = spend * factor
+        total += spend
+    rows.sort(key=lambda r: -r['spend'])
+    running = Decimal('0')
+    for i, r in enumerate(rows, start=1):
+        running += Decimal(r['spend'] or 0)
+        r['rank'] = i
+        r['cum_share'] = float(running / total) if total else 0.0
+    summary = {
+        'items': len(rows), 'spend': total, 'year_spend': total * factor, 'covered_days': covered,
+        'factor': float(factor), 'first': span['a'] if span else None, 'last': span['b'] if span else None,
+        'over_best': sum((r['over_best'] for r in rows), Decimal('0')),
+    }
+    # How many items make up 80% of spend: the list worth taking to a rep.
+    summary['items_80'] = next((r['rank'] for r in rows if r['cum_share'] >= 0.8), len(rows))
+    return rows[:limit], summary
+
+
+def negotiation_csv(rows, summary, pct, supplier):
+    import csv
+    import io
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow([f"Items to ask {supplier or 'suppliers'} for a better price on"])
+    w.writerow([f"Purchases {summary['first']} to {summary['last']}; yearly figures scaled to 12 months"])
+    w.writerow([])
+    w.writerow(['Rank', 'Item', 'Size', 'Code', 'Times bought', 'Qty', 'Spend', 'Yearly spend (est.)',
+                'Avg paid', 'Best paid', f'Save a year at {pct}% off', 'Paid over our best',
+                'Times on special price'])
+    p = Decimal(pct) / 100
+    for r in rows:
+        w.writerow([r['rank'], r['description'], r['size'], r['sku'], r['times'], format(float(r['qty']), 'g'),
+                    f"{r['spend']:.2f}", f"{r['year_spend']:.2f}",
+                    '' if r['avg'] is None else f"{r['avg']:.2f}", f"{Decimal(r['best']):.2f}",
+                    f"{r['year_spend'] * p:.2f}", f"{r['over_best']:.2f}", r['special_times']])
+    return buf.getvalue()
+
+
 # ── Estimates ───────────────────────────────────────────────────────────────
 
 
@@ -1621,6 +1699,16 @@ def register_routes(app, get_db_fn, users, require_login, is_leadership_fn,
                 ctx.update(job=job, docs=docs, lines=lines, job_total=total)
             elif view == 'prices':
                 ctx['items'] = items_summary(conn, q)
+            elif view == 'negotiate':
+                sup = request.args.get('supplier')
+                sup = sup if sup in ('Sherwin-Williams', 'Home Depot', '') else 'Sherwin-Williams'
+                try:
+                    pct = int(request.args.get('pct') or 10)
+                except ValueError:
+                    pct = 10
+                pct = pct if pct in (3, 5, 10, 15, 20) else 10
+                rows, summary = negotiation_list(conn, sup)
+                ctx.update(neg_rows=rows, neg_summary=summary, neg_supplier=sup, neg_pct=pct)
             elif view == 'estimates':
                 ctx['estimates'] = list_estimates(conn)
                 ctx['jobs'] = job_choices(conn)
@@ -1804,6 +1892,29 @@ def register_routes(app, get_db_fn, users, require_login, is_leadership_fn,
         finally:
             conn.close()
         return jsonify({'ok': True})
+
+    @app.route('/materials/negotiate.csv')
+    @require_login
+    def materials_negotiate_csv():
+        if not can_use(users, _who()):
+            return redirect(url_for('dashboard'))
+        sup = request.args.get('supplier') or ''
+        sup = sup if sup in ('Sherwin-Williams', 'Home Depot') else ''
+        try:
+            pct = int(request.args.get('pct') or 10)
+        except ValueError:
+            pct = 10
+        conn = get_db_fn()
+        if not conn:
+            return 'The Hub database is not answering.', 503
+        try:
+            rows, summary = negotiation_list(conn, sup)
+        finally:
+            conn.close()
+        from flask import Response
+        name = (sup or 'All suppliers').replace(' ', '-')
+        return Response(negotiation_csv(rows, summary, pct, sup), mimetype='text/csv',
+                        headers={'Content-Disposition': f'attachment; filename="Discount-ask-{name}.csv"'})
 
     @app.route('/materials/estimate/<int:est_id>.csv')
     @require_login

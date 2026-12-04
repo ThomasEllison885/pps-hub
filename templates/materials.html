@@ -91,6 +91,8 @@
   .res:hover { background:#F7FAFD; }
   input.cell { width:80px; text-align:right; padding:4px 6px; border:1px solid var(--border-light); border-radius:var(--radius-sm); font-family:var(--font-body); font-size:13.5px; }
   @media print { .pps-header, .tabs, .syncbar, .noprint, .pps-page-sub, .pps-page-title { display:none !important; } input.cell, .est-title { border:none; } }
+  .save { color:var(--green); }
+  tr.line80 td { border-bottom:2px solid var(--dark-blue); }
 </style>
 </head>
 <body>
@@ -138,6 +140,7 @@
     <a class="tab {% if view in ('unmatched',) %}on{% endif %}" href="/materials?view=unmatched">Needs a job<span class="n">{{ counts.unmatched or 0 }}</span></a>
     <a class="tab {% if view in ('jobs','job') %}on{% endif %}" href="/materials?view=jobs">Jobs</a>
     <a class="tab {% if view in ('prices','item') %}on{% endif %}" href="/materials?view=prices">Prices &amp; suppliers</a>
+    <a class="tab {% if view == 'negotiate' %}on{% endif %}" href="/materials?view=negotiate">Ask for discounts</a>
     <a class="tab {% if view in ('estimates','estimate') %}on{% endif %}" href="/materials?view=estimates">Estimates</a>
   </div>
 
@@ -341,6 +344,52 @@
     {% else %}<div class="empty">No items yet{% if q %} matching "{{ q }}"{% endif %}.</div>{% endif %}
   {% endif %}
 
+
+  {# ── What to ask suppliers for ── #}
+  {% if view == 'negotiate' %}
+    {% set ns = neg_summary %}
+    <p class="muted">What we spend the most on, so you know what to ask the rep for a better price on. "Paid over our best" is what we would have saved paying our own best price every time, money left on the table from stores pricing us differently.</p>
+    <div class="ctrl">
+      <span class="muted">Supplier</span>
+      {% for k, label in [('Sherwin-Williams','Sherwin-Williams'), ('Home Depot','Home Depot'), ('','All')] %}
+      <a class="chip {% if neg_supplier == k %}on{% endif %}" href="/materials?view=negotiate&supplier={{ k|urlencode }}&pct={{ neg_pct }}">{{ label }}</a>
+      {% endfor %}
+      <span class="muted gap">If we got</span>
+      {% for p in [3, 5, 10, 15, 20] %}
+      <a class="chip {% if neg_pct == p %}on{% endif %}" href="/materials?view=negotiate&supplier={{ neg_supplier|urlencode }}&pct={{ p }}">{{ p }}% off</a>
+      {% endfor %}
+      <a class="smallbtn" style="margin-left:auto;text-decoration:none;" href="/materials/negotiate.csv?supplier={{ neg_supplier|urlencode }}&pct={{ neg_pct }}">Download for the rep (CSV)</a>
+    </div>
+    {% if neg_rows %}
+    <div class="cards2">
+      <div class="card"><h3>Spend {% if ns.factor > 1 %}(scaled to a year){% else %}last 12 months{% endif %}</h3>
+        <div class="big">{{ money(ns.year_spend, 0) }}</div>
+        <div class="muted">{{ money(ns.spend, 0) }} on receipts {{ ns.first|et }} to {{ ns.last|et }}{% if ns.factor > 1 %}, about {{ (ns.covered_days / 30)|round|int }} months, scaled to 12{% endif %}.</div></div>
+      <div class="card"><h3>{{ neg_pct }}% off the top {{ ns.items_80 }} items</h3>
+        {% set top = namespace(v=0) %}{% for r in neg_rows if r.rank <= ns.items_80 %}{% set top.v = top.v + (r.year_spend|float) %}{% endfor %}
+        <div class="big save">~{{ money(top.v * neg_pct / 100, 0) }}/yr</div>
+        <div class="muted">{{ ns.items_80 }} of {{ ns.items }} items are 80% of the spend. Start there.</div></div>
+      <div class="card"><h3>Paid over our own best price</h3>
+        <div class="big up">{{ money(ns.over_best, 0) }}</div>
+        <div class="muted">On these receipts. Ask for one price on these items at every store.</div></div>
+    </div>
+    <div class="wrap"><table class="t">
+      <tr><th>#</th><th>Item</th><th class="num">Yearly spend</th><th class="num">Avg / best paid</th><th class="num">{{ neg_pct }}% off saves</th><th class="num">Paid over best</th><th>How bought</th></tr>
+      {% for r in neg_rows %}
+      <tr{% if r.rank == ns.items_80 %} class="line80"{% endif %}>
+        <td class="muted">{{ r.rank }}</td>
+        <td><a href="/materials?view=item&key={{ r.item_key|urlencode }}">{{ r.description or r.item_key }}</a><div class="muted">{{ r.sku }}{% if r.size %} · {{ r.size }}{% endif %}{% if neg_supplier == '' %} · {{ r.supplier }}{% endif %}</div></td>
+        <td class="num"><strong>{{ money(r.year_spend, 0) }}</strong><div class="muted">{{ '%.0f'|format(r.cum_share * 100) }}% cumulative</div></td>
+        <td class="num">{{ money(r.avg) }}<div class="muted">best {{ money(r.best) }}</div></td>
+        <td class="num save">{{ money(r.year_spend|float * neg_pct / 100, 0) }}</td>
+        <td class="num">{% if r.over_best > 0 %}<span class="up">{{ money(r.over_best, 0) }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+        <td class="muted">{{ r.times }}× · qty {{ qtyf(r.qty) }} · {{ r.stores }} store{% if r.stores != 1 %}s{% endif %}{% if r.special_times %} · {{ r.special_times }}× special price{% endif %}{% if r.sale_times %} · {{ r.sale_times }}× on sale{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </table></div>
+    <p class="muted" style="margin-top:8px;">Each line is one product code. Different bases or colors of the same paint are separate codes, so add those together when you talk price on a product.</p>
+    {% else %}<div class="empty">No purchases yet for this supplier.</div>{% endif %}
+  {% endif %}
 
   {# ── Estimates ── #}
   {% if view == 'estimates' %}

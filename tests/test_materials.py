@@ -649,3 +649,36 @@ def test_estimate_builder_prices_lines():
     m.update_estimate(conn, est, {'archived': True})
     assert m.list_estimates(conn) == []
     conn.close()
+
+
+@pytest.mark.skipif(not DB_URL, reason='needs TEST_DATABASE_URL')
+def test_negotiation_list_ranks_spend_and_waste():
+    import psycopg2
+    from decimal import Decimal as D
+    conn = psycopg2.connect(DB_URL)
+    cur = conn.cursor()
+    for t in ('materials_estimate_lines', 'materials_estimates', 'materials_alerts', 'materials_lines',
+              'materials_docs', 'materials_messages', 'materials_jobs', 'materials_po_map',
+              'materials_supplier_prices', 'materials_sync_status'):
+        cur.execute(f'DROP TABLE IF EXISTS {t} CASCADE')
+    m.init_tables(cur)
+    conn.commit()
+    today = date.today()
+    buys = [('Sherwin-Williams', 'PAINT', 10, '30.00', 0), ('Sherwin-Williams', 'PAINT', 10, '27.00', 40),
+            ('Sherwin-Williams', 'TAPE', 20, '4.00', 10), ('Home Depot', 'POST', 5, '20.00', 5)]
+    for i, (sup, sku, q, price, ago) in enumerate(buys):
+        m.save_document(conn, {'supplier': sup, 'kind': 'invoice', 'doc_number': f'2{i:011d}',
+                               'doc_date': today - timedelta(days=ago), 'store_number': str(700 + i),
+                               'lines': [dict(sku=sku, item_key=sku, description=sku, qty=D(q), unit_list=D(price),
+                                              unit_paid=D(price), line_total=D(price) * q, price_type='list')]},
+                        f'<n{i}@x>', 'a.pdf', f'n{i}')
+    conn.commit()
+    rows, s = m.negotiation_list(conn, 'Sherwin-Williams')
+    assert [r['item_key'] for r in rows] == ['PAINT', 'TAPE']
+    assert rows[0]['spend'] == D('570.00') and rows[0]['over_best'] == D('30.00')
+    assert s['spend'] == D('650.00') and s['items_80'] == 1
+    assert s['factor'] > 1   # 41 days of receipts, scaled to a year
+    assert 'Save a year at 10% off' in m.negotiation_csv(rows, s, 10, 'Sherwin-Williams')
+    rows, _ = m.negotiation_list(conn, '')
+    assert len(rows) == 3
+    conn.close()
