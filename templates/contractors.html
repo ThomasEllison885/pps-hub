@@ -508,7 +508,7 @@ async function saveCurrent() {
 async function archiveCurrent() {
   if (!editing) return;
   const name = editing.company || editing.contact_name;
-  if (!confirm('Remove ' + name + ' from the list? It is kept in the Hub and can be put back.')) return;
+  if (!confirm('Remove ' + name + ' from the list? The row stays in the Hub, but this page cannot bring it back.')) return;
   try {
     await postJSON('/api/contractors/' + editing.id + '/archive', {});
     closeModal('editModal');

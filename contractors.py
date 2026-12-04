@@ -53,7 +53,13 @@ from datetime import datetime, timezone
 
 FEATURE = 'contractors'
 
-MONDAY_SUB_INFO_BOARD_ID = '672547511'
+
+def sub_info_board_id():
+    """Same board compliance uses, so one env value cannot drift from the other."""
+    import monday_client
+    return monday_client.SUB_INFO_BOARD_ID
+
+
 # Groups shown beside the Hub list. "No Longer Active" is left out on purpose
 # — same reasoning as monday_client.ACTIVE_GROUPS for compliance.
 MONDAY_GROUPS = (
@@ -67,6 +73,7 @@ MONDAY_FAILED_CACHE_SEC = 30
 
 MAX_IMPORT_BYTES = 2 * 1024 * 1024
 MAX_IMPORT_ROWS = 2000
+MAX_IMPORT_COLS = 40
 MAX_VCARD_BYTES = 2 * 1024 * 1024  # a contact photo makes a card ~100–500 KB
 
 # ── choices ──────────────────────────────────────────────────────────────────
@@ -137,7 +144,10 @@ def normalize_trades(value):
     parts = value if isinstance(value, (list, tuple)) else [value]
     out = []
     for part in parts:
-        text = str(part or '').strip()
+        # A carriage return is a new vCard line. Trades are stored and later
+        # written into a contact card, so one cannot survive inside a name.
+        text = str(part or '').replace('\r\n', '\n').replace('\r', '\n')
+        text = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', '', text).strip()
         if not text or text.lower() in BLANK_WORDS:
             continue
         whole = TRADE_ALIASES.get(text.lower())
@@ -173,10 +183,12 @@ def normalize_choice(field, value):
 
 
 def clean_text(field, value):
-    v = str(value if value is not None else '').strip()
+    v = str(value if value is not None else '')
+    # \r is not whitespace to a vCard reader: it starts a new property.
+    v = v.replace('\r\n', '\n').replace('\r', '\n').replace('\t', ' ')
+    v = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', '', v).strip()
     if v.lower() in BLANK_WORDS:
         return ''
-    v = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', '', v)
     return v[:FIELD_LIMITS.get(field, 200)]
 
 
@@ -282,49 +294,72 @@ def parse_sheet(data):
     """
     rows, warnings = [], []
     head = bytes(data[:4])
-    if head.startswith(b'PK'):
-        import openpyxl
-        wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
-        tabs = [(ws.title, ws.iter_rows(values_only=True)) for ws in wb.worksheets
-                if getattr(ws, 'sheet_state', 'visible') == 'visible']
-    elif head.startswith(b'\xd0\xcf'):
-        raise ValueError('That is an old .xls file. Open it in Excel and Save As .xlsx, then import again.')
-    else:
-        import csv
-        text = data.decode('utf-8-sig', errors='replace')
-        tabs = [('CSV', csv.reader(io.StringIO(text)))]
+    wb = None
+    try:
+        if head.startswith(b'PK'):
+            import openpyxl
+            wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+            tabs = []
+            for ws in wb.worksheets:
+                if getattr(ws, 'sheet_state', 'visible') != 'visible':
+                    continue
+                # openpyxl fills every gap up to the sheet's stated size, and
+                # those empty rows never count toward MAX_IMPORT_ROWS. A few-KB
+                # file whose dimension says XFD1048576 will stall the worker.
+                if ((ws.max_row or 0) > MAX_IMPORT_ROWS
+                        or (ws.max_column or 0) > MAX_IMPORT_COLS):
+                    label = str(ws.title or 'Sheet')[:80]
+                    raise ValueError(
+                        f'Tab "{label}" is too big. Keep it under {MAX_IMPORT_ROWS} rows '
+                        f'and {MAX_IMPORT_COLS} columns, then import again.')
+                tabs.append((ws.title, ws.iter_rows(
+                    max_row=MAX_IMPORT_ROWS, max_col=MAX_IMPORT_COLS, values_only=True)))
+        elif head.startswith(b'\xd0\xcf'):
+            raise ValueError('That is an old .xls file. Open it in Excel and Save As .xlsx, then import again.')
+        else:
+            import csv
+            text = data.decode('utf-8-sig', errors='replace')
+            tabs = [('CSV', csv.reader(io.StringIO(text)))]
 
-    for title, it in tabs:
-        mapping = None
-        for raw in it:
-            cells = list(raw or ())
-            if not any(str(c or '').strip() for c in cells):
-                continue
-            if mapping is None:
-                mapping = map_headers(cells)
-                if not ({'contact_name', 'company'} & set(mapping.values())):
-                    warnings.append(f'Skipped tab "{title}": no Name or Company column in its first row.')
-                    break
-                continue
-            rec = {}
-            for i, field in mapping.items():
-                if i < len(cells):
-                    rec[field] = cells[i]
-            clean = clean_record(rec)
-            if not has_identity(clean):
-                continue
-            clean['_tab'] = title
-            rows.append(clean)
-            if len(rows) > MAX_IMPORT_ROWS:
-                raise ValueError(f'More than {MAX_IMPORT_ROWS} rows. Split the file and import it in parts.')
+        for title, it in tabs:
+            mapping = None
+            for raw in it:
+                cells = list(raw or ())
+                if not any(str(c or '').strip() for c in cells):
+                    continue
+                if mapping is None:
+                    mapping = map_headers(cells)
+                    if not ({'contact_name', 'company'} & set(mapping.values())):
+                        warnings.append(f'Skipped tab "{title}": no Name or Company column in its first row.')
+                        break
+                    continue
+                rec = {}
+                for i, field in mapping.items():
+                    if i < len(cells):
+                        rec[field] = cells[i]
+                clean = clean_record(rec)
+                if not has_identity(clean):
+                    continue
+                clean['_tab'] = title
+                rows.append(clean)
+                if len(rows) > MAX_IMPORT_ROWS:
+                    raise ValueError(f'More than {MAX_IMPORT_ROWS} rows. Split the file and import it in parts.')
+    finally:
+        if wb is not None:
+            wb.close()
     return rows, warnings
 
 
 # ── vCard out ────────────────────────────────────────────────────────────────
 
 def _vescape(s):
-    return (str(s or '').replace('\\', '\\\\').replace('\n', '\\n')
-            .replace(',', '\\,').replace(';', '\\;'))
+    """vCard text. ``\\n`` stays inside the line; a raw CR would start a new property."""
+    s = str(s or '')
+    s = s.replace('\\', '\\\\')
+    s = s.replace('\r\n', '\\n').replace('\r', '\\n').replace('\n', '\\n')
+    s = s.replace(',', '\\,').replace(';', '\\;')
+    s = s.replace('\t', ' ')
+    return re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', '', s)
 
 
 def _fold(line):
@@ -531,6 +566,11 @@ def export_xlsx(rows):
                 v = ' / '.join(v)
             line.append(v if v not in (None, '') else '')
         ws.append(line)
+        # openpyxl stores a string of the form "=..." as a formula. Notes and
+        # names are text the team will open in Excel.
+        for cell in ws[ws.max_row]:
+            if isinstance(cell.value, str) and len(cell.value) > 1 and cell.value.startswith('='):
+                cell.data_type = 's'
     widths = (22, 30, 15, 28, 34, 14, 10, 10, 12, 12, 12, 12, 12, 40, 24, 16)
     for i, w in enumerate(widths):
         ws.column_dimensions[openpyxl.utils.get_column_letter(i + 1)].width = w
@@ -585,6 +625,13 @@ def init_tables(cur):
         )
     ''')
     cur.execute('CREATE INDEX IF NOT EXISTS contractors_phone_digits_idx ON contractors (phone_digits)')
+    # Two overlapping imports both insert when the check is only in memory.
+    # A removed row may keep the number; a live row may not share it.
+    cur.execute(
+        'CREATE UNIQUE INDEX IF NOT EXISTS contractors_live_phone_uidx '
+        'ON contractors (phone_digits) '
+        'WHERE NOT archived AND length(phone_digits) >= 10'
+    )
 
 
 def _row(cur_row):
@@ -673,20 +720,30 @@ def _identity_key(rec):
             (rec.get('company') or '').strip().lower())
 
 
+def _prefer_live(current, candidate):
+    """The row on screen wins over a removed row with the same phone or name."""
+    if current is None or (current.get('archived') and not candidate.get('archived')):
+        return candidate
+    return current
+
+
 def import_rows(conn, rows, user_key, source='import'):
     """Upsert parsed rows. Caller commits. Returns counts and per-row notes.
 
-    Match: same phone digits (10+ digits), else exact name + company. A blank
-    cell never overwrites a value; trades from the sheet are merged into the
-    row's trades, not swapped for them. Archived rows are matched (so a
-    re-import does not resurrect a duplicate) but stay archived.
+    Match: same phone digits (10+ digits), else exact name + company. A live
+    row wins when a removed row shares that key. A blank cell never overwrites
+    a value; trades from the sheet are merged into the row's trades, not
+    swapped for them. Archived rows are matched (so a re-import does not
+    resurrect a duplicate) but stay archived.
     """
     existing = list_contractors(conn, include_archived=True)
     by_phone, by_ident = {}, {}
     for r in existing:
         if len(r.get('phone_digits') or '') >= 10:
-            by_phone.setdefault(r['phone_digits'], r)
-        by_ident.setdefault(_identity_key(r), r)
+            key = r['phone_digits']
+            by_phone[key] = _prefer_live(by_phone.get(key), r)
+        ident = _identity_key(r)
+        by_ident[ident] = _prefer_live(by_ident.get(ident), r)
     counts = {'created': 0, 'updated': 0, 'unchanged': 0}
     seen_new = {}
     for rec in rows:
@@ -737,6 +794,21 @@ def import_rows(conn, rows, user_key, source='import'):
 _monday_cache = {'at': 0.0, 'items': None, 'error': None, 'fetched_at': None}
 
 
+def monday_pulse_url(item_id, supplied=None):
+    """A Monday https link may be kept. Any other url is rebuilt from the id."""
+    from urllib.parse import urlparse
+    item_id = re.sub(r'\D', '', str(item_id or ''))
+    fallback = (
+        f'https://purepropsolutions.monday.com/boards/{sub_info_board_id()}'
+        f'/pulses/{item_id}'
+    )
+    url = str(supplied or '').strip()
+    host = (urlparse(url).hostname or '').lower()
+    if url.startswith('https://') and (host == 'monday.com' or host.endswith('.monday.com')):
+        return url
+    return fallback
+
+
 def _col(item, cid):
     for cv in item.get('column_values') or []:
         if cv.get('id') == cid:
@@ -759,8 +831,7 @@ def monday_rows_from_items(items):
             'email': email.lower() if '@' in email else '',
             'phone': '',
             'monday_group': group,
-            'monday_url': it.get('url') or
-                f'https://purepropsolutions.monday.com/boards/{MONDAY_SUB_INFO_BOARD_ID}/pulses/{it.get("id")}',
+            'monday_url': monday_pulse_url(it.get('id'), it.get('url')),
         })
     out.sort(key=lambda r: r['company'].lower())
     return out
@@ -782,7 +853,7 @@ def fetch_monday_rows(fetch_fn=None, now=None, force=False):
 
         def fetch_fn():
             return monday_client.fetch_grouped_items(
-                MONDAY_SUB_INFO_BOARD_ID, MONDAY_GROUPS, MONDAY_COLUMNS)
+                sub_info_board_id(), MONDAY_GROUPS, MONDAY_COLUMNS)
     try:
         items = monday_rows_from_items(fetch_fn())
         c.update(at=now, items=items, error=None, fetched_at=datetime.now(timezone.utc).isoformat())
@@ -873,7 +944,7 @@ def register_routes(app, get_db_fn, users, require_login):
             'contractors.html',
             data=data,
             choices={k: list(v) for k, v in CHOICES.items()},
-            monday_board_url=f'https://purepropsolutions.monday.com/boards/{MONDAY_SUB_INFO_BOARD_ID}',
+            monday_board_url=f'https://purepropsolutions.monday.com/boards/{sub_info_board_id()}',
             user_display=_display(key),
         )
 

@@ -125,6 +125,50 @@ def test_csv_works_and_old_xls_says_what_to_do():
         c.parse_sheet(b'\xd0\xcf\x11\xe0' + b'\x00' * 100)
 
 
+def _rewrite_xlsx(raw, transform):
+    import zipfile
+    src = zipfile.ZipFile(io.BytesIO(raw))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, 'w') as dst:
+        for name in src.namelist():
+            blob = src.read(name)
+            if name == 'xl/worksheets/sheet1.xml':
+                blob = transform(blob)
+            dst.writestr(name, blob)
+    return out.getvalue()
+
+
+def test_a_sheet_that_claims_too_many_rows_or_columns_is_refused():
+    """openpyxl invents a row for every gap up to the stated dimension."""
+    import re
+    base = sheet_bytes(second_tab=False)
+
+    def claim(ref):
+        def transform(blob):
+            text, n = re.subn(r'ref="[^"]+"', f'ref="{ref}"', blob.decode(), count=1)
+            assert n == 1
+            return text.encode()
+        return _rewrite_xlsx(base, transform)
+
+    with pytest.raises(ValueError, match='too big'):
+        c.parse_sheet(claim('A1:E10000'))
+    with pytest.raises(ValueError, match='too big'):
+        c.parse_sheet(claim('A1:ZZ5'))
+
+
+def test_a_cell_past_the_row_cap_is_not_imported_when_the_sheet_states_no_size():
+    import re
+    def transform(blob):
+        text = re.sub(r'<dimension[^>]*/>', '', blob.decode(), count=1)
+        far = '<row r="5000"><c r="B5000" t="inlineStr"><is><t>Evil Corp</t></is></c></row>'
+        text = text.replace('</sheetData>', far + '</sheetData>', 1)
+        return text.encode()
+    rows, _ = c.parse_sheet(_rewrite_xlsx(sheet_bytes(second_tab=False), transform))
+    companies = [r['company'] for r in rows]
+    assert "Gail's Painting LLC" in companies
+    assert 'Evil Corp' not in companies
+
+
 # ── vCard out ───────────────────────────────────────────────────────────────
 
 def test_save_to_iphone_card_has_name_company_phone_and_trades():
@@ -154,6 +198,26 @@ def test_long_lines_are_folded_and_unfold_back():
 
 def test_vcard_filename_is_safe():
     assert c.vcard_filename({'company': 'Gail\'s "Painting" / LLC'}) == 'Gails Painting  LLC.vcf'
+
+
+def test_a_carriage_return_cannot_add_a_phone_to_the_card():
+    card = c.build_vcard({
+        'company': 'Acme\rTEL;TYPE=CELL:5551234567',
+        'phone': '614-555-0101',
+        'trades': ['Painting\rTEL;TYPE=CELL:5550009999'],
+        'based_in': 'Columbus\rTEL;TYPE=HOME:5550000000',
+    })
+    props = [ln.split(':', 1)[0].split(';')[0] for ln in card.split('\r\n')
+             if ln and not ln.startswith(' ')]
+    assert props.count('TEL') == 1
+    assert '\rTEL' not in card
+
+
+def test_a_carriage_return_is_not_stored_in_a_trade_or_a_name():
+    assert all('\r' not in t and '\n' not in t for t in c.normalize_trades('Painting\rTEL;TYPE=CELL:555'))
+    rec = c.clean_record({'company': 'Acme\rTEL;TYPE=CELL:555', 'notes': 'line\r\nnext'})
+    assert '\r' not in rec['company']
+    assert rec['notes'] == 'line\nnext'
 
 
 # ── vCard in (Add from my phone) ────────────────────────────────────────────
@@ -210,6 +274,18 @@ def test_download_uses_the_teams_column_order():
     assert rows[0]['trades'] == ['Carpentry', 'Painting']
 
 
+def test_download_keeps_a_leading_equals_as_text():
+    import openpyxl
+    payload = '=HYPERLINK("http://evil.example","click")'
+    data = c.export_xlsx([{'company': 'S Co', 'notes': payload, 'contact_name': '=1+1'}])
+    ws = openpyxl.load_workbook(io.BytesIO(data)).active
+    headers = [cell.value for cell in ws[1]]
+    notes = ws.cell(2, headers.index('Notes') + 1)
+    name = ws.cell(2, headers.index('Contractor Name') + 1)
+    assert notes.value == payload and notes.data_type == 's'
+    assert name.value == '=1+1' and name.data_type == 's'
+
+
 # ── Monday ──────────────────────────────────────────────────────────────────
 
 MONDAY_ITEMS = [
@@ -231,6 +307,9 @@ def test_monday_items_become_searchable_rows():
     assert jireh['trades'] == ['Painting'] and jireh['based_in'] == 'Columbus'
     assert jireh['email'] == 'kevin@example.com' and jireh['phone'] == ''
     assert rows[0]['monday_url'].endswith('/boards/672547511/pulses/2')
+    # The fixture's url is not a Monday link and must not be handed to the browser.
+    assert jireh['monday_url'].endswith('/pulses/1')
+    assert 'https://m/' not in jireh['monday_url']
 
 
 def test_monday_fetch_is_cached_and_a_failure_keeps_the_last_list():
@@ -379,6 +458,45 @@ def test_removed_rows_stay_removed_on_reimport(db):
     allr = c.list_contractors(conn, include_archived=True)
     gone = [r for r in allr if r['id'] == first['id']][0]
     assert gone['archived'] and gone['archived_by'] == 'nick_triplett'
+    conn.close()
+
+
+@needs_db
+def test_reimport_updates_the_live_row_when_a_removed_row_shares_the_phone(db):
+    rows, _ = c.parse_sheet(sheet_bytes())
+    conn = db()
+    c.import_rows(conn, rows, 'nick_triplett')
+    conn.commit()
+    removed = [r for r in c.list_contractors(conn) if r['phone_digits'] == '6145550101'][0]
+    assert c.archive_contractor(conn, removed['id'], 'nick_triplett')
+    conn.commit()
+    live = c.create_contractor(conn, c.clean_record({
+        'contact_name': 'Pat Example', 'company': 'Example Windows & wall decor',
+        'phone': '614-555-0101', 'notes': 'typed in the Hub'}), 'harrison_hollon')
+    conn.commit()
+    later = [list(r) for r in SHEET_ROWS]
+    later[0][3] = 'pat-live@example.com'
+    rows2, _ = c.parse_sheet(sheet_bytes(later))
+    c.import_rows(conn, rows2, 'nick_triplett')
+    conn.commit()
+    live2 = c.get_contractor(conn, live['id'])
+    archived = c.get_contractor(conn, removed['id'])
+    assert live2['email'] == 'pat-live@example.com'
+    assert live2['notes'] == 'typed in the Hub'
+    assert archived['archived'] and archived['email'] in ('', None)
+    conn.close()
+
+
+@needs_db
+def test_two_live_rows_cannot_share_a_full_phone(db):
+    import psycopg2
+    conn = db()
+    c.create_contractor(conn, c.clean_record({'company': 'A', 'phone': '614-555-0199'}), 'nick_triplett')
+    conn.commit()
+    with pytest.raises(psycopg2.IntegrityError):
+        c.create_contractor(conn, c.clean_record({'company': 'B', 'phone': '6145550199'}), 'nick_triplett')
+        conn.commit()
+    conn.rollback()
     conn.close()
 
 
