@@ -68,7 +68,7 @@
   {% else %}
 
   {% if notice == 'synced' %}<div class="msg ok">Receipts are up to date.</div>{% endif %}
-  {% if notice == 'synced_more' %}<div class="msg info">Read what fit in a minute. There is more mail to read: press Check for receipts again, or it will finish tonight.</div>{% endif %}
+  {% if notice == 'synced_more' %}<div class="msg info">Read what fit in 20 seconds. There is more mail to read: press Check for receipts again, or it will finish tonight.</div>{% endif %}
   {% if notice == 'sync_failed' %}<div class="msg err">The last check did not finish: {{ status.last_error }}</div>{% endif %}
   {% if not status.configured %}
     <div class="msg info">The receipts mailbox is not connected yet. Set MATERIALS_IMAP_USER and MATERIALS_IMAP_PASSWORD on Render (pps-hub), then check for receipts.</div>

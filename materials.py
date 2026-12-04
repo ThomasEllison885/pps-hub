@@ -1246,7 +1246,7 @@ def register_routes(app, get_db_fn, users, require_login, is_leadership_fn,
         key = _who()
         if not is_leadership_fn(key):
             return redirect(url_for('materials_page'))
-        result = run_sync(get_db_fn, budget_seconds=60, force_jobs=True)
+        result = run_sync(get_db_fn, budget_seconds=20, force_jobs=True)
         if result['ok']:
             send_new_alerts(get_db_fn, users, send_email_fn, hub_url)
         record_usage(get_db_fn, key, FEATURE, 'sync_now', '')
@@ -1257,7 +1257,12 @@ def register_routes(app, get_db_fn, users, require_login, is_leadership_fn,
     def cron_materials_sync():
         if not internal_api_ok():
             return jsonify({'error': 'Unauthorized'}), 401
-        result = run_sync(get_db_fn, budget_seconds=85)
+        # Short calls on purpose. pps-team-hub runs one gunicorn worker on
+        # Render (the dashboard start command, not render.yaml's two), so
+        # every other Hub page waits while this request runs. 20s calls
+        # with a pause between them keep the Hub usable during a long
+        # history load (found 2026-12-04: 85s calls froze /materials).
+        result = run_sync(get_db_fn, budget_seconds=20)
         if result['ok'] and not result.get('more'):
             result['emailed'] = send_new_alerts(get_db_fn, users, send_email_fn, hub_url)
         try:

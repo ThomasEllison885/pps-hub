@@ -3,7 +3,8 @@
 
 Reads new Sherwin-Williams invoices and Home Depot receipts from the
 receipts@ mailbox, ties them to jobs, works out price flags and emails new
-ones. One call stops at about 85 seconds (gunicorn kills a request at 120)
+ones. One call stops at about 20 seconds, so the Hub's single web worker is
+not tied up for long, and this script pauses between calls
 and answers ``more: true`` when mail is left; this script calls again, up to
 MATERIALS_SYNC_MAX_CALLS times. The first run after the history is
 re-forwarded takes several calls; a normal day takes one.
@@ -21,7 +22,9 @@ import urllib.request
 
 READ_TIMEOUT = int(os.environ.get('MATERIALS_SYNC_TIMEOUT', '115'))
 WAKE_TIMEOUT = int(os.environ.get('MATERIALS_SYNC_WAKE_TIMEOUT', '90'))
-MAX_CALLS = int(os.environ.get('MATERIALS_SYNC_MAX_CALLS', '40'))
+MAX_CALLS = int(os.environ.get('MATERIALS_SYNC_MAX_CALLS', '150'))
+# Pause between calls so pages waiting on the Hub's single worker get served.
+PAUSE_SECONDS = int(os.environ.get('MATERIALS_SYNC_PAUSE', '8'))
 
 
 def _wake_hub(base):
@@ -77,7 +80,7 @@ def main():
             print(f"OK: {data.get('docs', 0)} new documents, {data.get('alerts', 0)} new flags, "
                   f"{data.get('emailed', 0)} emailed, {data.get('unmatched', 0)} need a job.")
             return 0
-        time.sleep(2)
+        time.sleep(PAUSE_SECONDS)
     print('Stopped after the call limit with mail still to read; the next run continues.')
     return 0
 
