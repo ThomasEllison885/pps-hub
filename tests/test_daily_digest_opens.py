@@ -211,6 +211,47 @@ def test_the_same_page_opened_on_two_boards_is_named_once():
     assert items[0]['title'] == 'Pipeline'
 
 
+def test_a_contractor_spreadsheet_download_is_named_and_counted():
+    """Opening the page is "Looked at". Taking the spreadsheet is its own
+    line, under that person, and it counts. The line says the file is the
+    Hub list and that phone numbers are in it."""
+    items = _collect([
+        _row('nick_triplett', 'contractors', 'open'),
+        _row('nick_triplett', 'contractors', 'download_sheet', '12 people',
+             meta='Hub list, phone numbers included'),
+        _row('harrison_hollon', 'contractors', 'import', 'Columbus.xlsx',
+             meta='3 new · 1 updated'),
+        _row('harrison_hollon', 'contractors', 'save_to_phone', 'Acme Drywall',
+             meta='Monday'),
+        _row('andy_potts', 'contractors', 'add_contractor', 'Pat Example'),
+        _row('andy_potts', 'contractors', 'edit_contractor', 'Pat Example'),
+        _row('andy_potts', 'contractors', 'remove_contractor', 'Pat Example'),
+    ])
+    users = dict(USERS)
+    users['nick_triplett'] = {'display': 'Nick Triplett', 'role': 'pm'}
+    users['harrison_hollon'] = {'display': 'Harrison Hollon', 'role': 'consultant'}
+    counts = {}
+    for it in items:
+        counts[it['kind']] = counts.get(it['kind'], 0) + 1
+    _subj, text, _html = dd.build_digest_email(
+        date(2026, 8, 26), items, counts, users, {'thomas_ellison'})
+    andy = text.split('Andy Potts (')[1].split('Harrison Hollon')[0]
+    assert 'Added a contractor · Pat Example' in andy
+    assert 'Edited a contractor · Pat Example' in andy
+    assert 'Removed a contractor · Pat Example' in andy
+    harrison = text.split('Harrison Hollon (')[1].split('Nick Triplett')[0]
+    assert 'Imported · Columbus.xlsx' in harrison
+    assert '3 new · 1 updated' in harrison
+    assert 'Saved a contact to their phone · Acme Drywall' in harrison
+    assert 'Monday' in harrison
+    nick = text.split('Nick Triplett (')[1]
+    assert 'Downloaded the contractor spreadsheet · 12 people' in nick
+    assert 'Hub list, phone numbers included' in nick
+    assert 'Looked at: Contractors' in nick
+    assert nick.index('Downloaded the contractor spreadsheet') < nick.index('Looked at')
+    assert 'Contractors: 6' in text.split('AT A GLANCE')[1].split('BY PERSON')[0]
+
+
 def test_real_actions_still_get_their_own_line():
     """Imports, generates and uploads are work. Only opens roll up."""
     items = _collect([

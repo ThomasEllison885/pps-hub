@@ -1202,7 +1202,15 @@ def register_routes(app, get_db_fn, users, require_login):
         if data is None:
             return 'The Hub database is not answering. Try again in a minute.', 503
         body = export_xlsx(data['rows'])
-        record_usage(get_db_fn, key, FEATURE, 'download_sheet', f"{len(data['rows'])} contractors")
+        n = len(data['rows'])
+        # The nightly digest is the record of who took the list. The count is
+        # the whole Hub list (not the on-screen filter, not Monday, not
+        # removed rows), and the file includes phone numbers.
+        record_usage(
+            get_db_fn, key, FEATURE, 'download_sheet',
+            '1 person' if n == 1 else f'{n} people',
+            'Hub list, phone numbers included',
+        )
         resp = make_response(body)
         resp.headers['Content-Type'] = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         import hub_time
