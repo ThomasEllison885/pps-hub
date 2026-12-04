@@ -64,6 +64,7 @@ from auth_helpers import (
 import ask_pps
 import client_files
 import contractors
+import materials
 def _load_dotenv():
     """Load .env into os.environ (keys already set in the environment win)."""
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env')
@@ -1382,6 +1383,7 @@ def _init_db_body(conn, cur):
     hub_usage.init_tables(cur)
     training_overlay.init_tables(cur)
     contractors.init_tables(cur)
+    materials.init_tables(cur)
 
     # Seed missing accounts with an UNUSABLE password, never a shared one.
     #
@@ -10484,6 +10486,8 @@ office_ops.register_routes(app, get_db, USERS, require_login, send_email_fn=_sen
 production_link.register_routes(app, get_db, USERS, require_login)
 # Contractors (2026-12-03): the trade-partner list with Save to iPhone.
 contractors.register_routes(app, get_db, USERS, require_login)
+materials.register_routes(app, get_db, USERS, require_login, is_leadership, _internal_api_ok,
+                          _send_digest_email, HUB_PUBLIC_URL)
 qbo_connect.register_routes(app, get_db, require_admin,
                             extra_context=lambda: qbo_sync.admin_context(get_db, USERS))
 # Public: Intuit's production review opens these without a login.

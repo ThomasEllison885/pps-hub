@@ -58,6 +58,7 @@ KNOWN_JOBS = [
     ('weekly_tp_compliance', 'Trade Partner compliance', 'Mondays ~7am ET'),
     ('weekly_crm_sync', 'Monday contact sync', 'Sundays ~midnight ET'),
     ('daily_estimate_check', 'Estimate assignments', 'Daily ~7am ET'),
+    ('materials_sync', 'Materials receipts', 'Daily ~8am and ~5pm ET'),
 ]
 
 JOB_KEY_PREFIX = 'job_last_run:'

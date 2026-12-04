@@ -90,6 +90,13 @@ services:
         value: sandbox
       - key: QBO_REDIRECT_URI
         value: https://hub.purepropsolutions.com/qbo/callback
+      # Materials (2026-12-04): reads receipts@purepropsolutions.com over IMAP
+      # with a Google app password. Set both in the Render dashboard. The
+      # password is the 16 letters Google shows once; spaces are ignored.
+      - key: MATERIALS_IMAP_USER
+        value: receipts@purepropsolutions.com
+      - key: MATERIALS_IMAP_PASSWORD
+        sync: false
 
   - type: cron
     name: pps-hub-daily-digest
@@ -180,6 +187,24 @@ services:
     schedule: "0 11 * * *"
     buildCommand: pip install -r requirements.txt
     startCommand: python cron_daily_estimate_check.py
+    envVars:
+      - key: INTERNAL_API_KEY
+        sync: false
+      - key: HUB_PUBLIC_URL
+        value: https://hub.purepropsolutions.com
+
+  - type: cron
+    name: pps-hub-materials-sync
+    runtime: python
+    # Materials: read new Sherwin-Williams invoices and Home Depot receipts
+    # from receipts@, tie them to jobs, email new price flags. 13:15 UTC is
+    # after Sherwin's Daily Invoices email (~7:30am ET); 22:15 UTC picks up
+    # the day's Home Depot receipts. The cron calls until the Hub says the
+    # mail is all read (the first run after the history re-forward takes a
+    # few calls). The mailbox password stays on the web service.
+    schedule: "15 13,22 * * *"
+    buildCommand: pip install -r requirements.txt
+    startCommand: python cron_materials_sync.py
     envVars:
       - key: INTERNAL_API_KEY
         sync: false
