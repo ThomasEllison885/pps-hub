@@ -466,7 +466,12 @@ def _insert_status_baselines(cur):
                WHERE h.entry_id = e.id
            )'''
     )
-    for row in (_as_record(cur, raw) for raw in cur.fetchall()):
+    # Read every row before the first INSERT. psycopg2 replaces
+    # cursor.description on that INSERT, and a lazy read of the next tuple
+    # then has no column names. row['id'] raises, the savepoint rolls the
+    # whole baseline back, and the next boot prints the same error.
+    pending = [_as_record(cur, raw) for raw in cur.fetchall()]
+    for row in pending:
         # Direct inserts, not _record_status_event. A failure has to raise
         # so the baseline savepoint rolls the pair of rows back together.
         # Swallowing one would leave a created event and no baseline, and

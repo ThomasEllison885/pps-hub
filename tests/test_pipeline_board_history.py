@@ -187,6 +187,10 @@ class Cur:
         raise AssertionError(f'unexpected SQL: {s[:240]}')
 
     def _insert_history(self, sql, params):
+        # psycopg2 clears description after an INSERT with no RETURNING.
+        # A baseline that reads the next tuple after this insert must not
+        # depend on the SELECT's column names still being there.
+        self.description = None
         store = self.store
         if store.fail_history:
             raise RuntimeError('history insert failed')
