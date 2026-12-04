@@ -203,6 +203,23 @@ def test_pdf_attachments_finds_pdf_in_forwarded_email():
     assert [n for n, _ in found] == ['INVOICES-E_20261204.pdf']
 
 
+def test_pdf_attachments_inside_forward_as_attachment():
+    """Gmail's "Forward as attachment" wraps each email as message/rfc822.
+    That is how past invoices get to receipts@, since a filter only forwards
+    new mail."""
+    inner = email.message.EmailMessage()
+    inner['Subject'] = 'Daily Invoices'
+    inner.set_content('x')
+    inner.add_attachment(b'%PDF-1.4 a', maintype='application', subtype='pdf', filename='INVOICES-E_1.pdf')
+    outer = email.message.EmailMessage()
+    outer['Subject'] = 'Fwd: 2 messages'
+    outer.set_content('see attached')
+    outer.add_attachment(inner)
+    outer.add_attachment(inner)
+    found = m.pdf_attachments(email.message_from_bytes(outer.as_bytes()))
+    assert [n for n, _ in found] == ['INVOICES-E_1.pdf', 'INVOICES-E_1.pdf']
+
+
 # ── Matching ───────────────────────────────────────────────────────────────
 
 
