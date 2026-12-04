@@ -74,6 +74,9 @@ MONDAY_FAILED_CACHE_SEC = 30
 MAX_IMPORT_BYTES = 2 * 1024 * 1024
 MAX_IMPORT_ROWS = 2000
 MAX_IMPORT_COLS = 40
+MAX_BULK_VCARDS = 500
+DUPLICATE_PHONE = ('Someone on the list already has that phone number. Search for it and '
+                   'add to that contact instead.')
 MAX_VCARD_BYTES = 2 * 1024 * 1024  # a contact photo makes a card ~100–500 KB
 
 # ── choices ──────────────────────────────────────────────────────────────────
@@ -90,10 +93,23 @@ CHOICES = {
 }
 BLANK_WORDS = {'', 'unqualified', 'n/a', 'na', 'none', '-', '—', 'tbd', '?'}
 
-TEXT_FIELDS = ('contact_name', 'company', 'phone', 'email', 'based_in',
-               'min_pay', 'notes')
-FIELD_LIMITS = {'contact_name': 120, 'company': 160, 'phone': 40,
-                'email': 160, 'based_in': 80, 'min_pay': 80, 'notes': 4000}
+TEXT_FIELDS = ('contact_name', 'first_name', 'last_name', 'goes_by', 'company',
+               'phone', 'email', 'based_in', 'min_pay', 'notes')
+FIELD_LIMITS = {'contact_name': 120, 'first_name': 60, 'last_name': 60,
+                'goes_by': 60, 'company': 160, 'phone': 40, 'email': 160,
+                'based_in': 80, 'min_pay': 80, 'notes': 4000}
+
+# What a contact needs before it is worth putting on someone's phone
+# (Thomas, 2026-12-04): a person's name and a way to reach them. Entries
+# without both are hidden behind "Show N missing info", not deleted.
+def missing_info(rec):
+    """['name', 'phone or email'] — what this contact still lacks."""
+    out = []
+    if not (rec.get('first_name') or rec.get('last_name') or rec.get('goes_by')):
+        out.append('name')
+    if not (rec.get('phone') or rec.get('email')):
+        out.append('phone or email')
+    return out
 
 # ── trades ───────────────────────────────────────────────────────────────────
 # Spellings people actually use → one name, so the trade filter finds them.
@@ -164,6 +180,62 @@ def normalize_trades(value):
     return out[:12]
 
 
+def normalize_places(value):
+    """'Columbus / Dayton, Springfield' → ['Columbus', 'Dayton', 'Springfield'].
+
+    The cities someone works in. Title case unless typed in capitals
+    ("OH"); order kept; duplicates dropped regardless of case.
+    """
+    if value is None:
+        return []
+    parts = value if isinstance(value, (list, tuple)) else [value]
+    out, seen = [], set()
+    for part in parts:
+        text = clean_text('based_in', part)
+        if not text:
+            continue
+        for piece in re.split(r'\s*(?:/|,|;|&|\band\b|\n)\s*', text, flags=re.I):
+            p = piece.strip().strip('.').strip()
+            if not p or p.lower() in BLANK_WORDS:
+                continue
+            name = p if p.isupper() else ' '.join(w[:1].upper() + w[1:] for w in p.split())
+            if name.lower() not in seen:
+                seen.add(name.lower())
+                out.append(name[:40])
+    return out[:12]
+
+
+# Words that mark a business name rather than a person's.
+_BUSINESS_WORDS = re.compile(
+    r'\b(llc|inc|co|corp|company|construction|contracting|contractors?|painting|'
+    r'painters|roofing|remodel(?:ing)?|renovations?|services?|solutions|electric(?:al)?|'
+    r'plumbing|concrete|masonry|gutters?|drywall|flooring|hvac|heating|cooling|'
+    r'landscap\w*|builders|properties|property|exteriors?|interiors?|welding|'
+    r'paving|carpet|vinyl|decor|design|group|enterprises?|tree|cleaning|business)\b', re.I)
+
+
+def split_name(full):
+    """'Erica Esquivel Calderon' → ('Erica', 'Esquivel Calderon').
+
+    First word is the first name, the rest the last name. Used only when no
+    one typed the two separately; the form has both boxes.
+    """
+    words = str(full or '').split()
+    if not words:
+        return '', ''
+    if len(words) == 1:
+        return words[0], ''
+    return words[0], ' '.join(words[1:])
+
+
+def looks_like_person(text):
+    """Two to four plain words, no business words, no digits or symbols."""
+    t = str(text or '').strip()
+    if not t or _BUSINESS_WORDS.search(t) or re.search(r'[\d&/@()\-]', t):
+        return False
+    return 2 <= len(t.split()) <= 4
+
+
 def normalize_choice(field, value):
     """Lowercase one of the allowed words, or '' when unknown or blank.
 
@@ -218,6 +290,18 @@ def clean_record(data, partial=False):
         if partial and f not in data:
             continue
         out[f] = clean_text(f, data.get(f))
+    # Names: the form sends first and last; a spreadsheet, a phone card or
+    # Monday may only have one "name". contact_name is always "First Last",
+    # so search, sorting and older callers keep working. A partial edit that
+    # touches one name is completed from the stored row by the route first.
+    names_given = 'first_name' in data or 'last_name' in data
+    if not partial or names_given or 'contact_name' in data:
+        if names_given:
+            first, last = out.get('first_name', ''), out.get('last_name', '')
+        else:
+            first, last = split_name(out.get('contact_name', ''))
+        out['first_name'], out['last_name'] = first, last
+        out['contact_name'] = ' '.join(x for x in (first, last) if x)
     if 'phone' in out and out['phone']:
         out['phone'] = format_phone(out['phone'])
     if 'email' in out:
@@ -228,6 +312,8 @@ def clean_record(data, partial=False):
         out[f] = normalize_choice(f, data.get(f))
     if not partial or 'trades' in data:
         out['trades'] = normalize_trades(data.get('trades'))
+    if not partial or 'work_areas' in data:
+        out['work_areas'] = normalize_places(data.get('work_areas'))
     if not partial or 'monday_item_id' in data:
         mid = re.sub(r'\D', '', str(data.get('monday_item_id') or ''))
         out['monday_item_id'] = int(mid) if mid else None
@@ -235,7 +321,8 @@ def clean_record(data, partial=False):
 
 
 def has_identity(rec):
-    return bool(rec.get('contact_name') or rec.get('company'))
+    return bool(rec.get('contact_name') or rec.get('first_name') or rec.get('last_name')
+                or rec.get('goes_by') or rec.get('company'))
 
 
 # ── spreadsheet import ───────────────────────────────────────────────────────
@@ -244,6 +331,13 @@ def has_identity(rec):
 HEADER_KEYS = (
     ('company', 'company'),
     ('business', 'company'),
+    ('first name', 'first_name'),
+    ('last name', 'last_name'),
+    ('surname', 'last_name'),
+    ('goes by', 'goes_by'),
+    ('nickname', 'goes_by'),
+    ('alias', 'goes_by'),
+    ('common name', 'goes_by'),
     ('contractor name', 'contact_name'),
     ('contact name', 'contact_name'),
     ('phone', 'phone'),
@@ -251,9 +345,15 @@ HEADER_KEYS = (
     ('email', 'email'),
     ('e-mail', 'email'),
     ('trade', 'trades'),
+    ('works in', 'work_areas'),
+    ('work in', 'work_areas'),
+    ('service area', 'work_areas'),
+    ('cities', 'work_areas'),
+    ('areas', 'work_areas'),
     ('based', 'based_in'),
     ('city', 'based_in'),
     ('location', 'based_in'),
+    ('area', 'work_areas'),
     ('travel', 'travel'),
     ('contacted', 'contacted'),
     ('insurance', 'insured'),
@@ -381,25 +481,31 @@ def _fold(line):
 def build_vcard(rec):
     """A vCard 3.0 for one contractor. iOS reads 3.0 most reliably.
 
-    The person's name goes in N/FN when there is one; otherwise the company is
-    the contact (X-ABShowAs:COMPANY makes iOS list it that way). Trades and
-    city go in the note so the phone's own search finds "wallpaper".
+    First and last go in N so the phone sorts by last name; "goes by" is the
+    NICKNAME, which iOS shows under the name and finds in search. A row with
+    no person uses the company as the contact (X-ABShowAs:COMPANY). Trades
+    go in TITLE, and trades plus the cities they work go in the note, so the
+    phone's own search finds "wallpaper" or "Dayton".
     """
-    name = (rec.get('contact_name') or '').strip()
+    first = (rec.get('first_name') or '').strip()
+    last = (rec.get('last_name') or '').strip()
+    if not (first or last):
+        first, last = split_name(rec.get('contact_name'))
+    nick = (rec.get('goes_by') or '').strip()
     company = (rec.get('company') or '').strip()
-    parts = name.split()
-    if len(parts) >= 2:
-        given, family = ' '.join(parts[:-1]), parts[-1]
-    else:
-        given, family = (parts[0] if parts else ''), ''
     lines = ['BEGIN:VCARD', 'VERSION:3.0']
-    if name:
-        lines.append(f'N:{_vescape(family)};{_vescape(given)};;;')
-        lines.append(f'FN:{_vescape(name)}')
+    if first or last:
+        lines.append(f'N:{_vescape(last)};{_vescape(first)};;;')
+        lines.append(f'FN:{_vescape(" ".join(x for x in (first, last) if x))}')
+    elif nick:
+        lines.append(f'N:;{_vescape(nick)};;;')
+        lines.append(f'FN:{_vescape(nick)}')
     else:
-        lines.append(f'N:;;;;')
+        lines.append('N:;;;;')
         lines.append(f'FN:{_vescape(company)}')
         lines.append('X-ABShowAs:COMPANY')
+    if nick and (first or last) and nick.lower() not in (first.lower(), f'{first} {last}'.lower()):
+        lines.append(f'NICKNAME:{_vescape(nick)}')
     if company:
         lines.append(f'ORG:{_vescape(company)}')
     trades = rec.get('trades') or []
@@ -412,6 +518,9 @@ def build_vcard(rec):
     note_bits = []
     if trades:
         note_bits.append('Trades: ' + ', '.join(trades))
+    areas = list(rec.get('work_areas') or [])
+    if areas:
+        note_bits.append('Works in: ' + ', '.join(areas))
     if rec.get('based_in'):
         note_bits.append('Based in ' + rec['based_in'])
     note_bits.append('PPS trade partner list')
@@ -422,7 +531,7 @@ def build_vcard(rec):
 
 
 def vcard_filename(rec):
-    base = (rec.get('contact_name') or rec.get('company') or 'contact').strip()
+    base = (rec.get('contact_name') or rec.get('goes_by') or rec.get('company') or 'contact').strip()
     base = re.sub(r'[^A-Za-z0-9 ._-]+', '', base).strip() or 'contact'
     return base[:60] + '.vcf'
 
@@ -473,7 +582,8 @@ def parse_vcards(data):
         prop = bits[0].split('.')[-1].upper()
         params = [b.upper() for b in bits[1:]]
         if prop == 'BEGIN' and value.strip().upper() == 'VCARD':
-            cur = {'fn': '', 'n': '', 'org': '', 'phones': [], 'emails': [], 'note': '', 'title': ''}
+            cur = {'fn': '', 'n': '', 'given': '', 'family': '', 'nick': '', 'org': '',
+                   'phones': [], 'emails': [], 'note': '', 'title': ''}
             continue
         if cur is None:
             continue
@@ -488,7 +598,10 @@ def parse_vcards(data):
             cur['fn'] = _vunescape(value)
         elif prop == 'N':
             fam, giv = (value.split(';') + ['', ''])[:2]
-            cur['n'] = ' '.join(x for x in (_vunescape(giv), _vunescape(fam)) if x).strip()
+            cur['given'], cur['family'] = _vunescape(giv).strip(), _vunescape(fam).strip()
+            cur['n'] = ' '.join(x for x in (cur['given'], cur['family']) if x).strip()
+        elif prop == 'NICKNAME':
+            cur['nick'] = _vunescape(value).split(',')[0].strip()
         elif prop == 'ORG':
             cur['org'] = ' '.join(_vunescape(p) for p in value.split(';') if p).strip()
         elif prop == 'TITLE':
@@ -506,33 +619,45 @@ def parse_vcards(data):
     for c in cards:
         phones = [p for _, p in sorted(c['phones'], key=lambda x: x[0])]
         emails = [e for _, e in sorted(c['emails'], key=lambda x: x[0])]
-        name = c['fn'] or c['n']
         company = c['org']
-        if name and company and name == company:
-            name = ''
+        first, last = c['given'], c['family']
+        if not (first or last):
+            first, last = split_name(c['fn'])
+        if company and ' '.join(x for x in (first, last) if x) == company:
+            first = last = ''
         rec = clean_record({
-            'contact_name': name,
+            'first_name': first,
+            'last_name': last,
+            'goes_by': c['nick'],
             'company': company,
             'phone': phones[0] if phones else '',
             'email': emails[0] if emails else '',
             'notes': c['note'],
         })
-        if has_identity(rec) or rec['phone'] or rec['email']:
-            if not has_identity(rec):
-                rec['contact_name'] = rec['email'] or rec['phone']
-            out.append({k: rec[k] for k in ('contact_name', 'company', 'phone', 'email', 'notes')})
+        if not (has_identity(rec) or rec['phone'] or rec['email']):
+            continue
+        if not has_identity(rec):
+            rec['goes_by'] = rec['email'] or rec['phone']
+        out.append({k: rec[k] for k in VCARD_IN_FIELDS})
     return out
+
+
+VCARD_IN_FIELDS = ('contact_name', 'first_name', 'last_name', 'goes_by', 'company',
+                   'phone', 'email', 'notes')
 
 
 # ── spreadsheet out ──────────────────────────────────────────────────────────
 
 EXPORT_COLUMNS = (
-    ('Contractor Name', 'contact_name'),
+    ('First name', 'first_name'),
+    ('Last name', 'last_name'),
+    ('Goes by', 'goes_by'),
     ('Company name', 'company'),
     ('Phone Number', 'phone'),
     ('email address', 'email'),
     ('Trade(s)', 'trades'),
     ('Based in', 'based_in'),
+    ('Works in', 'work_areas'),
     ('willing to travel?', 'travel'),
     ('contacted?', 'contacted'),
     ('insurance and liability?', 'insured'),
@@ -542,6 +667,7 @@ EXPORT_COLUMNS = (
     ('Minimum pay?', 'min_pay'),
     ('Notes', 'notes'),
     ('Monday', 'monday_group'),
+    ('Missing', 'missing'),
     ('Added by', 'created_by_name'),
 )
 
@@ -571,7 +697,7 @@ def export_xlsx(rows):
         for cell in ws[ws.max_row]:
             if isinstance(cell.value, str) and len(cell.value) > 1 and cell.value.startswith('='):
                 cell.data_type = 's'
-    widths = (22, 30, 15, 28, 34, 14, 10, 10, 12, 12, 12, 12, 12, 40, 24, 16)
+    widths = (14, 18, 14, 30, 15, 28, 34, 14, 24, 10, 10, 12, 12, 12, 12, 12, 40, 30, 18, 16)
     for i, w in enumerate(widths):
         ws.column_dimensions[openpyxl.utils.get_column_letter(i + 1)].width = w
     ws.freeze_panes = 'A2'
@@ -582,12 +708,13 @@ def export_xlsx(rows):
 
 # ── database ─────────────────────────────────────────────────────────────────
 
-COLUMNS = ('id', 'contact_name', 'company', 'phone', 'phone_digits', 'email',
-           'trades', 'based_in', 'travel', 'contacted', 'insured', 'fit',
+COLUMNS = ('id', 'contact_name', 'first_name', 'last_name', 'goes_by', 'company',
+           'phone', 'phone_digits', 'email', 'trades', 'based_in', 'work_areas', 'travel', 'contacted', 'insured', 'fit',
            'in_system', 'handyman', 'min_pay', 'notes', 'monday_item_id',
            'source', 'created_by', 'updated_by', 'created_at', 'updated_at',
            'archived', 'archived_by', 'archived_at')
-WRITABLE = ('contact_name', 'company', 'phone', 'email', 'trades', 'based_in',
+WRITABLE = ('contact_name', 'first_name', 'last_name', 'goes_by', 'company', 'phone',
+            'email', 'trades', 'based_in', 'work_areas',
             'travel', 'contacted', 'insured', 'fit', 'in_system', 'handyman',
             'min_pay', 'notes', 'monday_item_id')
 
@@ -632,6 +759,21 @@ def init_tables(cur):
         'ON contractors (phone_digits) '
         'WHERE NOT archived AND length(phone_digits) >= 10'
     )
+    # 2026-12-04: first / last / goes by and the cities someone works in.
+    for col, ddl in (('first_name', "TEXT NOT NULL DEFAULT ''"),
+                     ('last_name', "TEXT NOT NULL DEFAULT ''"),
+                     ('goes_by', "TEXT NOT NULL DEFAULT ''"),
+                     ('work_areas', "TEXT[] NOT NULL DEFAULT '{}'")):
+        cur.execute(f'ALTER TABLE contractors ADD COLUMN IF NOT EXISTS {col} {ddl}')
+    # Rows saved before the split get first = first word, last = the rest,
+    # once. Only rows with a name and neither part, so a name someone typed
+    # into the two boxes is never redone.
+    cur.execute(
+        "UPDATE contractors SET "
+        "first_name = split_part(btrim(contact_name), ' ', 1), "
+        "last_name = btrim(substr(btrim(contact_name), length(split_part(btrim(contact_name), ' ', 1)) + 1)) "
+        "WHERE first_name = '' AND last_name = '' AND btrim(contact_name) <> ''"
+    )
 
 
 def _row(cur_row):
@@ -640,6 +782,7 @@ def _row(cur_row):
     else:
         d = dict(zip(COLUMNS, cur_row))
     d['trades'] = list(d.get('trades') or [])
+    d['work_areas'] = list(d.get('work_areas') or [])
     for k in ('created_at', 'updated_at', 'archived_at'):
         if d.get(k) is not None and hasattr(d[k], 'isoformat'):
             d[k] = d[k].isoformat()
@@ -768,17 +911,23 @@ def import_rows(conn, rows, user_key, source='import'):
             if f == 'monday_item_id':
                 continue
             new = rec.get(f)
-            if f == 'trades':
-                merged = list(match.get('trades') or [])
+            if f in ('trades', 'work_areas'):
+                merged = list(match.get(f) or [])
                 for t in new or []:
                     if t not in merged:
                         merged.append(t)
-                if merged != list(match.get('trades') or []):
-                    changes['trades'] = merged
+                if merged != list(match.get(f) or []):
+                    changes[f] = merged
                 continue
+            if f == 'contact_name':
+                continue  # follows first / last below
             if new in (None, '') or new == match.get(f):
                 continue
             changes[f] = new
+        if 'first_name' in changes or 'last_name' in changes:
+            first = changes.get('first_name', match.get('first_name') or '')
+            last = changes.get('last_name', match.get('last_name') or '')
+            changes['contact_name'] = ' '.join(x for x in (first, last) if x)
         if changes:
             row = update_contractor(conn, match['id'], changes, user_key)
             if d and len(d) >= 10:
@@ -816,24 +965,97 @@ def _col(item, cid):
     return ''
 
 
-def monday_rows_from_items(items):
+def _monday_names(item_name, common):
+    """(first, last, goes_by, company) from a Sub Info item.
+
+    The board keeps the business in the item name and "Sub Common Name" in a
+    text column, but people fill both in loosely: "Walter" (what he goes by),
+    "Kevin Castro" (the person), "J Aguilar Construction" (the business),
+    and some items are named for the person ("Jack Costello"). Business words
+    decide which is which; anything unclear stays where Monday had it.
+    """
+    item_name = (item_name or '').strip()
+    common = (common or '').strip()
+    first = last = goes_by = ''
+    company = item_name
+    if looks_like_person(common):
+        first, last = split_name(common)
+    elif common and len(common.split()) == 1 and not _BUSINESS_WORDS.search(common) \
+            and not re.search(r'[\d&/@]', common):
+        goes_by = common
+    if looks_like_person(item_name):
+        if not (first or last):
+            first, last = split_name(item_name)
+        company = common if (common and _BUSINESS_WORDS.search(common)) else ''
+    return first, last, goes_by, company
+
+
+def monday_rows_from_items(items, phone_column=None):
     """Raw Monday items → rows the page can show beside Hub rows."""
     out = []
     for it in items or []:
         group = ((it.get('group') or {}).get('title') or '').strip()
         email = _col(it, 'text_mkpnyckv')
-        out.append({
+        first, last, goes_by, company = _monday_names(it.get('name'), _col(it, 'text'))
+        areas = normalize_places(_col(it, 'text11'))
+        phone = _col(it, phone_column) if phone_column else ''
+        row = {
             'monday_item_id': str(it.get('id') or ''),
-            'company': (it.get('name') or '').strip(),
-            'contact_name': _col(it, 'text'),
+            'company': clean_text('company', company),
+            'first_name': clean_text('first_name', first),
+            'last_name': clean_text('last_name', last),
+            'goes_by': clean_text('goes_by', goes_by),
             'trades': normalize_trades(_col(it, 'dropdown_mkpn2fy0').split(',')),
-            'based_in': _col(it, 'text11'),
+            'work_areas': areas,
+            'based_in': areas[0] if areas else '',
             'email': email.lower() if '@' in email else '',
-            'phone': '',
+            'phone': format_phone(phone) if phone_digits(phone) else '',
             'monday_group': group,
+            'monday_name': clean_text('company', it.get('name')),
             'monday_url': monday_pulse_url(it.get('id'), it.get('url')),
-        })
-    out.sort(key=lambda r: r['company'].lower())
+        }
+        row['contact_name'] = ' '.join(x for x in (row['first_name'], row['last_name']) if x)
+        out.append(row)
+    out.sort(key=lambda r: (r['company'] or r['contact_name'] or r['goes_by']).lower())
+    return out
+
+
+def find_phone_column(columns):
+    """The id of a column titled like "Phone" on the board, or None.
+
+    Sub Info's "Phone Number" column (id text4) was deleted on 2026-11-18.
+    Looked up by title on every refresh rather than hard-coded, so restoring
+    it from Monday's trash, or adding a new phone column, needs no code change,
+    and asking Monday for a column that does not exist never happens.
+    """
+    for c in columns or []:
+        title = (c.get('title') or '').lower()
+        if 'phone' in title and c.get('type') in ('text', 'phone', 'long_text', 'long-text'):
+            return c.get('id')
+    return None
+
+
+def merge_monday(row, mrow):
+    """A Hub row linked to a Monday item, with its blanks filled from Monday.
+
+    The Hub row wins wherever it has a value; Monday only fills gaps. So a
+    phone typed in the Hub is never replaced, and a phone that appears on
+    Monday later shows up without anyone retyping it.
+    """
+    if not mrow:
+        return row
+    out = dict(row)
+    for f in ('first_name', 'last_name', 'goes_by', 'phone', 'email', 'based_in'):
+        if not out.get(f) and mrow.get(f):
+            out[f] = mrow[f]
+    for f in ('trades', 'work_areas'):
+        merged = list(out.get(f) or [])
+        for t in mrow.get(f) or []:
+            if t not in merged:
+                merged.append(t)
+        out[f] = merged
+    if not out.get('contact_name'):
+        out['contact_name'] = ' '.join(x for x in (out.get('first_name'), out.get('last_name')) if x)
     return out
 
 
@@ -852,10 +1074,15 @@ def fetch_monday_rows(fetch_fn=None, now=None, force=False):
         import monday_client
 
         def fetch_fn():
-            return monday_client.fetch_grouped_items(
-                sub_info_board_id(), MONDAY_GROUPS, MONDAY_COLUMNS)
+            board = monday_client.describe_board(sub_info_board_id())
+            phone_col = find_phone_column(board.get('columns'))
+            cols = MONDAY_COLUMNS + ((phone_col,) if phone_col else ())
+            items = monday_client.fetch_grouped_items(sub_info_board_id(), MONDAY_GROUPS, cols)
+            return items, phone_col
     try:
-        items = monday_rows_from_items(fetch_fn())
+        got = fetch_fn()
+        items, phone_col = got if isinstance(got, tuple) else (got, None)
+        items = monday_rows_from_items(items, phone_col)
         c.update(at=now, items=items, error=None, fetched_at=datetime.now(timezone.utc).isoformat())
     except Exception as e:
         print(f'contractors: Monday Sub Info fetch failed: {e}')
@@ -888,15 +1115,19 @@ def register_routes(app, get_db_fn, users, require_login):
         return (users.get(key) or {}).get('display') or (key or '')
 
     def _decorate(rows, monday_rows):
-        groups = monday_group_by_item(monday_rows)
+        by_id = {m['monday_item_id']: m for m in monday_rows}
+        out = []
         for r in rows:
+            mid = r.get('monday_item_id')
+            r = merge_monday(r, by_id.get(mid)) if mid else r
             r['created_by_name'] = _display(r.get('created_by'))
             r['updated_by_name'] = _display(r.get('updated_by'))
-            mid = r.get('monday_item_id')
             # A linked item that is not in the shown groups (No Longer Active,
             # or Monday is down) still reads as linked rather than unlinked.
-            r['monday_group'] = (groups.get(mid) or 'In Monday') if mid else ''
-        return rows
+            r['monday_group'] = ((by_id.get(mid) or {}).get('monday_group') or 'In Monday') if mid else ''
+            r['missing'] = missing_info(r)
+            out.append(r)
+        return out
 
     def _payload(include_monday=True, force=False):
         conn = get_db_fn()
@@ -910,9 +1141,13 @@ def register_routes(app, get_db_fn, users, require_login):
         if include_monday:
             monday, err, fetched = fetch_monday_rows(force=force)
         linked = {r['monday_item_id'] for r in rows if r.get('monday_item_id')}
+        unlinked = []
+        for m in monday:
+            if m['monday_item_id'] not in linked:
+                unlinked.append(dict(m, missing=missing_info(m)))
         return {
             'rows': _decorate(rows, monday),
-            'monday': [m for m in monday if m['monday_item_id'] not in linked],
+            'monday': unlinked,
             'monday_all': [{'id': m['monday_item_id'], 'name': m['company'],
                             'group': m['monday_group']} for m in monday],
             'monday_error': err,
@@ -970,7 +1205,7 @@ def register_routes(app, get_db_fn, users, require_login):
         rec = clean_record(body)
         if not has_identity(rec):
             return jsonify({'error': 'Add a name or a company.'}), 400
-        source = 'phone' if body.get('source') == 'phone' else 'hub'
+        source = body.get('source') if body.get('source') in ('phone', 'monday') else 'hub'
         conn = get_db_fn()
         if not conn:
             return jsonify({'error': 'The Hub database is not answering. Try again in a minute.'}), 503
@@ -980,12 +1215,14 @@ def register_routes(app, get_db_fn, users, require_login):
         except Exception as e:
             conn.rollback()
             print(f'contractors create: {e}')
+            if 'contractors_live_phone_uidx' in str(e):
+                return jsonify({'error': DUPLICATE_PHONE}), 409
             return jsonify({'error': 'Could not save. Try again.'}), 500
         finally:
             conn.close()
         record_usage(get_db_fn, key, FEATURE, 'add_contractor',
                      row.get('company') or row.get('contact_name'),
-                     'from phone' if source == 'phone' else '')
+                     {'phone': 'from phone', 'monday': 'filled in a Monday sub'}.get(source, ''))
         return jsonify({'ok': True, 'row': _decorate([row], [])[0]})
 
     @app.route('/api/contractors/<int:cid>', methods=['POST'])
@@ -997,8 +1234,24 @@ def register_routes(app, get_db_fn, users, require_login):
         body = _json_body()
         if body is None:
             return jsonify({'error': 'Expected JSON.'}), 400
+        name_keys = ('first_name', 'last_name', 'contact_name', 'goes_by', 'company')
+        if any(k in body for k in name_keys):
+            conn = get_db_fn()
+            if not conn:
+                return jsonify({'error': 'The Hub database is not answering. Try again in a minute.'}), 503
+            try:
+                stored = get_contractor(conn, cid)
+            finally:
+                conn.close()
+            if stored is None:
+                return jsonify({'error': 'That contractor is gone.'}), 404
+            # One name box edited: keep the other one as stored.
+            if 'first_name' in body or 'last_name' in body:
+                body = dict(body)
+                body.setdefault('first_name', stored.get('first_name'))
+                body.setdefault('last_name', stored.get('last_name'))
         changes = clean_record(body, partial=True)
-        if ('contact_name' in changes or 'company' in changes):
+        if any(k in changes for k in name_keys):
             conn = get_db_fn()
             if not conn:
                 return jsonify({'error': 'The Hub database is not answering. Try again in a minute.'}), 503
@@ -1020,6 +1273,8 @@ def register_routes(app, get_db_fn, users, require_login):
         except Exception as e:
             conn.rollback()
             print(f'contractors update: {e}')
+            if 'contractors_live_phone_uidx' in str(e):
+                return jsonify({'error': DUPLICATE_PHONE}), 409
             return jsonify({'error': 'Could not save. Try again.'}), 500
         finally:
             conn.close()
@@ -1175,6 +1430,10 @@ def register_routes(app, get_db_fn, users, require_login):
             conn.close()
         if row is None:
             return 'Not found', 404
+        if row.get('monday_item_id'):
+            mrows, _, _ = fetch_monday_rows()
+            row = merge_monday(row, next(
+                (m for m in mrows if m['monday_item_id'] == row['monday_item_id']), None))
         record_usage(get_db_fn, key, FEATURE, 'save_to_phone',
                      row.get('company') or row.get('contact_name'))
         return _vcard_response(row)
@@ -1192,6 +1451,41 @@ def register_routes(app, get_db_fn, users, require_login):
         record_usage(get_db_fn, key, FEATURE, 'save_to_phone', row['company'], 'Monday')
         return _vcard_response(row)
 
+    @app.route('/contractors/contacts.vcf')
+    @require_login
+    def contractors_vcards_bulk():
+        """Several contacts in one card file: "Save all to iPhone".
+
+        ``?ids=1,2&monday=123,456`` — the rows on screen when the button was
+        pressed. iOS opens the file with "Add All N Contacts". Only contacts
+        with a phone or an email are written; a card with neither adds nothing
+        to a phone but a name.
+        """
+        key = _who()
+        if not can_use(users, key):
+            return redirect(url_for('dashboard'))
+
+        def _ids(arg):
+            return [x for x in re.split(r'[,\s]+', request.args.get(arg, '')) if x.isdigit()][:MAX_BULK_VCARDS]
+
+        want_hub = {int(x) for x in _ids('ids')}
+        want_monday = set(_ids('monday'))
+        data = _payload()
+        if data is None:
+            return 'The Hub database is not answering. Try again in a minute.', 503
+        picked = [r for r in data['rows'] if r['id'] in want_hub]
+        picked += [m for m in data['monday'] if m['monday_item_id'] in want_monday]
+        picked = [r for r in picked if r.get('phone') or r.get('email')][:MAX_BULK_VCARDS]
+        if not picked:
+            return 'None of those have a phone or email to save.', 404
+        record_usage(get_db_fn, key, FEATURE, 'save_to_phone',
+                     '1 contact' if len(picked) == 1 else f'{len(picked)} contacts', 'all shown')
+        resp = make_response(''.join(build_vcard(r) for r in picked))
+        resp.headers['Content-Type'] = 'text/vcard; charset=utf-8'
+        resp.headers['Content-Disposition'] = 'inline; filename="PPS Contractors.vcf"'
+        resp.headers['Cache-Control'] = 'private, no-store'
+        return resp
+
     @app.route('/contractors/export.xlsx')
     @require_login
     def contractors_export():
@@ -1201,15 +1495,19 @@ def register_routes(app, get_db_fn, users, require_login):
         data = _payload()
         if data is None:
             return 'The Hub database is not answering. Try again in a minute.', 503
-        body = export_xlsx(data['rows'])
-        n = len(data['rows'])
+        # Everyone on the page in one sheet (2026-12-04, Thomas: "export with
+        # the same features"): the Hub list, then the Monday subs not linked
+        # to a Hub row, each with what it is still missing.
+        rows = list(data['rows']) + [dict(m, created_by_name='Monday') for m in data['monday']]
+        body = export_xlsx(rows)
+        n = len(rows)
         # The nightly digest is the record of who took the list. The count is
-        # the whole Hub list (not the on-screen filter, not Monday, not
-        # removed rows), and the file includes phone numbers.
+        # every row in the file (not the on-screen filter, not removed rows),
+        # and the file includes phone numbers.
         record_usage(
             get_db_fn, key, FEATURE, 'download_sheet',
             '1 person' if n == 1 else f'{n} people',
-            'Hub list, phone numbers included',
+            'Hub list and Monday subs, phone numbers included',
         )
         resp = make_response(body)
         resp.headers['Content-Type'] = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'

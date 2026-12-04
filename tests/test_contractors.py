@@ -235,7 +235,8 @@ IPHONE_CARD = (
 
 def test_an_iphone_contact_card_fills_the_form():
     got = c.parse_vcards(IPHONE_CARD.encode())
-    assert got == [{'contact_name': 'Gail Test', 'company': 'Gail’s Painting LLC',
+    assert got == [{'contact_name': 'Gail Test', 'first_name': 'Gail', 'last_name': 'Test',
+                    'goes_by': '', 'company': 'Gail’s Painting LLC',
                     'phone': '614-555-0103', 'email': 'gail@example.com',
                     'notes': 'Met at the Columbus job, does wallpaper'}]
 
@@ -256,32 +257,42 @@ def test_android_2_1_quoted_printable_card():
 
 def test_a_card_with_only_a_number_still_comes_through():
     got = c.parse_vcards('BEGIN:VCARD\nVERSION:3.0\nTEL:6145550123\nEND:VCARD\n')
-    assert got[0]['contact_name'] == '614-555-0123'
+    # no name: the number stands in as what they go by, so the card is not blank
+    assert got[0]['goes_by'] == '614-555-0123' and got[0]['contact_name'] == ''
     assert c.parse_vcards('not a card') == []
 
 
 # ── spreadsheet out ─────────────────────────────────────────────────────────
 
-def test_download_uses_the_teams_column_order():
+def test_download_has_first_last_goes_by_and_cities_then_the_teams_columns():
     import openpyxl
-    data = c.export_xlsx([{'contact_name': 'Sam', 'company': 'S Co', 'phone': '614-555-0102',
-                           'trades': ['Carpentry', 'Painting'], 'insured': 'yes', 'monday_group': ''}])
+    data = c.export_xlsx([{'first_name': 'Sam', 'last_name': 'Sample', 'goes_by': 'Sammy',
+                           'company': 'S Co', 'phone': '614-555-0102',
+                           'trades': ['Carpentry', 'Painting'], 'work_areas': ['Columbus', 'Dayton'],
+                           'insured': 'yes', 'monday_group': '', 'missing': []}])
     ws = openpyxl.load_workbook(io.BytesIO(data)).active
-    assert [x.value for x in ws[1]][:13] == HEADERS
-    assert ws['E2'].value == 'Carpentry / Painting' and ws['I2'].value == 'yes'
-    # and it imports back in
+    headers = [x.value for x in ws[1]]
+    assert headers[:3] == ['First name', 'Last name', 'Goes by']
+    for h in HEADERS[1:]:  # every column of the team's sheet is still there
+        assert h in headers, h
+    cell = lambda h: ws.cell(2, headers.index(h) + 1).value
+    assert cell('Trade(s)') == 'Carpentry / Painting' and cell('Works in') == 'Columbus / Dayton'
+    assert cell('insurance and liability?') == 'yes'
+    # and it imports back in, names and cities included
     rows, _ = c.parse_sheet(data)
-    assert rows[0]['trades'] == ['Carpentry', 'Painting']
+    r = rows[0]
+    assert (r['first_name'], r['last_name'], r['goes_by']) == ('Sam', 'Sample', 'Sammy')
+    assert r['trades'] == ['Carpentry', 'Painting'] and r['work_areas'] == ['Columbus', 'Dayton']
 
 
 def test_download_keeps_a_leading_equals_as_text():
     import openpyxl
     payload = '=HYPERLINK("http://evil.example","click")'
-    data = c.export_xlsx([{'company': 'S Co', 'notes': payload, 'contact_name': '=1+1'}])
+    data = c.export_xlsx([{'company': 'S Co', 'notes': payload, 'first_name': '=1+1'}])
     ws = openpyxl.load_workbook(io.BytesIO(data)).active
     headers = [cell.value for cell in ws[1]]
     notes = ws.cell(2, headers.index('Notes') + 1)
-    name = ws.cell(2, headers.index('Contractor Name') + 1)
+    name = ws.cell(2, headers.index('First name') + 1)
     assert notes.value == payload and notes.data_type == 's'
     assert name.value == '=1+1' and name.data_type == 's'
 
@@ -582,3 +593,206 @@ def test_guest_login_is_refused(db):
     assert cl.get('/contractors').status_code == 302
     assert cl.get('/api/contractors').status_code == 403
     assert cl.post('/api/contractors', json={'company': 'x'}).status_code == 403
+
+
+# ── 2026-12-04: names, goes by, cities, missing info, Monday fill-in ────────
+# Thomas: populate the contacts more thoroughly — first and last name, what
+# they go by, phone, email, trades and the cities they work — and take out
+# the ones with hardly any info. Everything goes onto an iPhone and into the
+# spreadsheet the same way.
+
+def test_one_name_box_is_split_into_first_and_last():
+    rec = c.clean_record({'contact_name': 'Erica Esquivel Calderon', 'company': 'Pro Painters'})
+    assert (rec['first_name'], rec['last_name']) == ('Erica', 'Esquivel Calderon')
+    rec = c.clean_record({'first_name': 'Noe', 'last_name': 'Chilel', 'contact_name': 'ignored'})
+    assert rec['contact_name'] == 'Noe Chilel'
+    assert c.clean_record({'notes': 'x'}, partial=True) == {'notes': 'x'}
+
+
+def test_a_goes_by_alone_is_enough_to_save():
+    rec = c.clean_record({'goes_by': 'Pru'})
+    assert c.has_identity(rec) and rec['contact_name'] == ''
+
+
+def test_cities_they_work_are_split_and_tidied():
+    assert c.normalize_places('columbus / Dayton, springfield and OH') == ['Columbus', 'Dayton', 'Springfield', 'OH']
+    assert c.normalize_places(['Dayton', 'dayton']) == ['Dayton']
+    assert c.normalize_places('N/A') == []
+
+
+def test_missing_info_needs_a_name_and_a_way_to_reach_them():
+    assert c.missing_info({'company': 'Blancos'}) == ['name', 'phone or email']
+    assert c.missing_info({'goes_by': 'Pru', 'company': 'Platas'}) == ['phone or email']
+    assert c.missing_info({'first_name': 'Gina', 'email': 'g@example.com'}) == []
+
+
+def test_sheet_with_first_last_goes_by_and_works_in_columns():
+    rows, _ = c.parse_sheet(b'First Name,Last Name,Goes by,Company,Cell,Works in,Sub Common Name\n'
+                            b'Prudencio,Plata,Pru,Platas Renovations,937-555-0100,Dayton / Springfield,x\n')
+    r = rows[0]
+    assert (r['first_name'], r['last_name'], r['goes_by']) == ('Prudencio', 'Plata', 'Pru')
+    assert r['work_areas'] == ['Dayton', 'Springfield'] and r['phone'] == '937-555-0100'
+
+
+def test_mondays_sub_common_name_header_is_what_they_go_by():
+    rows, _ = c.parse_sheet(b'Name,Sub Common Name,Area\nPlatas Renovations,Pru,Dayton\n')
+    assert rows[0]['goes_by'] == 'Pru' and rows[0]['work_areas'] == ['Dayton']
+
+
+def test_iphone_card_has_first_last_nickname_and_cities():
+    card = c.build_vcard({'first_name': 'Prudencio', 'last_name': 'Plata', 'goes_by': 'Pru',
+                          'company': 'Platas Renovations', 'phone': '937-555-0100',
+                          'trades': ['Remodeling'], 'work_areas': ['Dayton', 'Springfield']})
+    assert 'N:Plata;Prudencio;;;' in card and 'FN:Prudencio Plata' in card
+    assert 'NICKNAME:Pru' in card
+    assert 'Works in: Dayton\\, Springfield' in card
+    # a two-word last name stays the last name on the phone
+    card = c.build_vcard({'first_name': 'Erica', 'last_name': 'Esquivel Calderon', 'phone': '1'})
+    assert 'N:Esquivel Calderon;Erica;;;' in card
+
+
+def test_a_contact_known_only_by_what_they_go_by():
+    card = c.build_vcard({'goes_by': 'Walter', 'company': 'Seler Painting', 'phone': '6145550000'})
+    assert 'FN:Walter' in card and 'N:;Walter;;;' in card and 'NICKNAME' not in card
+
+
+def test_nickname_comes_back_from_a_phone_card():
+    got = c.parse_vcards('BEGIN:VCARD\nVERSION:3.0\nN:Plata;Prudencio;;;\nFN:Prudencio Plata\n'
+                         'NICKNAME:Pru\nTEL:9375550100\nEND:VCARD\n')
+    assert (got[0]['first_name'], got[0]['last_name'], got[0]['goes_by']) == ('Prudencio', 'Plata', 'Pru')
+
+
+def test_monday_names_sort_person_from_business_and_alias():
+    n = c._monday_names
+    assert n('Seler Painting & More', 'Walter') == ('', '', 'Walter', 'Seler Painting & More')
+    assert n('Jireh Color Construction', 'Kevin Castro') == ('Kevin', 'Castro', '', 'Jireh Color Construction')
+    assert n('Jimmi Aguilar', 'J Aguilar Construction') == ('Jimmi', 'Aguilar', '', 'J Aguilar Construction')
+    assert n('Jack Costello', '') == ('Jack', 'Costello', '', '')
+    assert n('Blancos', '') == ('', '', '', 'Blancos')
+    assert n('Mike Lopez', 'Mike Lopez - Tile Guy') == ('Mike', 'Lopez', '', '')
+
+
+def test_the_deleted_phone_column_is_found_by_title_when_it_comes_back():
+    assert c.find_phone_column([{'id': 'text', 'title': 'Sub Common Name', 'type': 'text'}]) is None
+    cols = [{'id': 'text', 'title': 'Sub Common Name', 'type': 'text'},
+            {'id': 'text4', 'title': 'Phone Number', 'type': 'text'}]
+    assert c.find_phone_column(cols) == 'text4'
+    items = [dict(MONDAY_ITEMS[0], column_values=MONDAY_ITEMS[0]['column_values'] +
+                  [{'id': 'text4', 'text': '(614) 555-0142'}])]
+    row = c.monday_rows_from_items(items, 'text4')[0]
+    assert row['phone'] == '614-555-0142' and row['first_name'] == 'Kevin'
+    assert c.missing_info(row) == []
+
+
+def test_fetch_asks_monday_for_the_phone_column_only_when_the_board_has_one():
+    import monday_client
+    asked = {}
+
+    def fake_describe(board_id):
+        return {'columns': [{'id': 'text4', 'title': 'Phone Number', 'type': 'text'}]}
+
+    def fake_fetch(board_id, groups, cols):
+        asked['cols'] = cols
+        return []
+
+    c._monday_cache.update(at=0.0, items=None, error=None, fetched_at=None)
+    orig = (monday_client.describe_board, monday_client.fetch_grouped_items)
+    monday_client.describe_board, monday_client.fetch_grouped_items = fake_describe, fake_fetch
+    try:
+        c.fetch_monday_rows(force=True)
+        assert 'text4' in asked['cols']
+        monday_client.describe_board = lambda b: {'columns': []}
+        c.fetch_monday_rows(force=True)
+        assert 'text4' not in asked['cols']
+    finally:
+        monday_client.describe_board, monday_client.fetch_grouped_items = orig
+        c._monday_cache.update(at=0.0, items=None, error=None, fetched_at=None)
+
+
+def test_a_linked_hub_row_wins_and_monday_fills_its_gaps():
+    hub = {'first_name': 'Kevin', 'last_name': '', 'phone': '614-555-0001', 'email': '',
+           'trades': ['Drywall'], 'work_areas': []}
+    mon = c.monday_rows_from_items(MONDAY_ITEMS)[1]
+    mon['phone'] = '614-555-9999'
+    got = c.merge_monday(hub, mon)
+    assert got['phone'] == '614-555-0001'          # Hub value kept
+    assert got['last_name'] == 'Castro' and got['email'] == 'kevin@example.com'  # gaps filled
+    assert got['trades'] == ['Drywall', 'Painting'] and got['work_areas'] == ['Columbus']
+
+
+@needs_db
+def test_older_rows_get_first_and_last_names_once(db):
+    import psycopg2
+    conn = psycopg2.connect(DSN)
+    cur = conn.cursor()
+    cur.execute('DROP TABLE contractors')
+    # the 2026-12-03 shape: no first / last / goes by / work areas
+    cur.execute("CREATE TABLE contractors (id SERIAL PRIMARY KEY, contact_name TEXT NOT NULL DEFAULT '', "
+                "company TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', "
+                "phone_digits TEXT NOT NULL DEFAULT '', archived BOOLEAN NOT NULL DEFAULT FALSE)")
+    cur.execute("INSERT INTO contractors (contact_name, company) VALUES "
+                "('Erica Esquivel Calderon', 'Pro'), ('Walter', 'Seler'), ('', 'Blancos')")
+    c.init_tables(cur)
+    cur.execute('SELECT contact_name, first_name, last_name FROM contractors ORDER BY id')
+    assert cur.fetchall() == [('Erica Esquivel Calderon', 'Erica', 'Esquivel Calderon'),
+                              ('Walter', 'Walter', ''), ('', '', '')]
+    cur.execute("UPDATE contractors SET first_name = 'Walt' WHERE id = 2")
+    c.init_tables(cur)  # a second boot does not redo a name someone typed
+    cur.execute('SELECT first_name FROM contractors WHERE id = 2')
+    assert cur.fetchone() == ('Walt',)
+    conn.rollback()
+    conn.close()
+
+
+@needs_db
+def test_fill_in_a_monday_sub_and_save_everyone_to_the_phone(db, monkeypatch):
+    mrows = c.monday_rows_from_items(MONDAY_ITEMS)
+    monkeypatch.setattr(c, 'fetch_monday_rows', lambda **k: (mrows, None, None))
+    cl = _client(db)
+    data = cl.get('/api/contractors').get_json()
+    by_id = {m['monday_item_id']: m for m in data['monday']}
+    assert by_id['2']['missing'] == ['name', 'phone or email']  # Ginas Painting: hidden on the page
+    assert by_id['1']['missing'] == []                           # Kevin Castro has an email
+
+    # "Fill in" on Ginas Painting: a Hub row tied to the Monday item
+    r = cl.post('/api/contractors', json={'first_name': 'Gina', 'last_name': 'Pratt', 'goes_by': 'Gina',
+                                          'company': 'Ginas Painting', 'phone': '614-555-0103',
+                                          'work_areas': 'Columbus, Dublin', 'monday_item_id': '2',
+                                          'source': 'monday'})
+    row = r.get_json()['row']
+    assert row['source'] == 'monday' and row['contact_name'] == 'Gina Pratt'
+    data = cl.get('/api/contractors').get_json()
+    assert [m['monday_item_id'] for m in data['monday']] == ['1']   # not shown twice
+    gina = data['rows'][0]
+    assert gina['missing'] == [] and gina['monday_group'] == 'Potential Subs NOT COMPLIANT'
+    assert gina['work_areas'] == ['Columbus', 'Dublin']
+
+    # "Fill in" with a number someone on the list already has says so
+    r = cl.post('/api/contractors', json={'first_name': 'Kevin', 'company': 'Jireh',
+                                          'phone': '(614) 555-0103', 'monday_item_id': '1',
+                                          'source': 'monday'})
+    assert r.status_code == 409 and 'already has that phone number' in r.get_json()['error']
+
+    # editing one name box keeps the other
+    r = cl.post(f"/api/contractors/{gina['id']}", json={'last_name': 'Pratt-Smith'})
+    assert r.get_json()['row']['contact_name'] == 'Gina Pratt-Smith'
+
+    # one file with both contacts; a contact with no phone or email is left out
+    cl.post('/api/contractors', json={'company': 'Blancos'})
+    blancos = [x for x in cl.get('/api/contractors').get_json()['rows'] if x['company'] == 'Blancos'][0]
+    v = cl.get(f"/contractors/contacts.vcf?ids={gina['id']},{blancos['id']}&monday=1,2")
+    assert v.status_code == 200 and v.headers['Content-Disposition'].startswith('inline;')
+    body = v.data.decode()
+    assert body.count('BEGIN:VCARD') == 2
+    assert 'FN:Gina Pratt-Smith' in body and 'FN:Kevin Castro' in body and 'Blancos' not in body
+    assert cl.get('/contractors/contacts.vcf?ids=&monday=').status_code == 404
+
+    # the spreadsheet carries Monday subs too, with what each is missing
+    import openpyxl
+    ws = openpyxl.load_workbook(io.BytesIO(cl.get('/contractors/export.xlsx').data)).active
+    headers = [x.value for x in ws[1]]
+    names = [ws.cell(i, headers.index('Company name') + 1).value for i in range(2, ws.max_row + 1)]
+    assert 'Jireh Color Construction' in names and 'Ginas Painting' in names
+    missing = {ws.cell(i, headers.index('Company name') + 1).value: ws.cell(i, headers.index('Missing') + 1).value
+               for i in range(2, ws.max_row + 1)}
+    assert missing['Blancos'] == 'name / phone or email'

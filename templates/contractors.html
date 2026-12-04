@@ -44,6 +44,13 @@
   .card-actions { display:flex; gap:6px; flex-wrap:wrap; margin-top:4px; }
   .card-actions a, .card-actions button { font-family:var(--font-body); font-size:12.5px; padding:6px 10px; border-radius:var(--radius-sm); border:1.5px solid var(--border); background:white; color:var(--dark-blue); text-decoration:none; cursor:pointer; line-height:1.2; }
   .card-actions .save { background:var(--dark-blue); border-color:var(--dark-blue); color:white; }
+  .card .nick { color:var(--gray-mid); font-weight:400; font-size:13px; }
+  .card .areas { font-size:12.5px; color:var(--gray-mid); }
+  .card.thin { opacity:0.78; }
+  .tag.missing { background:var(--red-light); color:var(--red); }
+  .list-bar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin:0 0 12px; }
+  .list-bar .count-line { margin:0; flex:1; min-width:160px; }
+  .linkish { background:none; border:none; color:var(--blue); font-family:var(--font-body); font-size:13px; cursor:pointer; padding:0; text-decoration:underline; }
   .empty { grid-column:1/-1; text-align:center; color:#888; padding:30px 10px; font-size:14px; }
 
   .modal-overlay { display:none; position:fixed; inset:0; background:rgba(0,30,60,0.5); z-index:900; align-items:center; justify-content:center; }
@@ -109,7 +116,11 @@
     </select>
   </div>
   <div class="chips" id="tradeChips"></div>
-  <p class="count-line" id="countLine"></p>
+  <div class="list-bar">
+    <p class="count-line" id="countLine"></p>
+    <button type="button" class="linkish" id="thinToggle" onclick="toggleThin()"></button>
+    <a class="pps-btn pps-btn-primary pps-btn-sm" id="saveAll" target="_blank" rel="noopener">＋ Save all to iPhone</a>
+  </div>
 
   <div class="cards" id="cards"></div>
 
@@ -129,7 +140,9 @@
     </div>
     <div class="msg" id="editMsg"></div>
     <div class="form-grid">
-      <div><label for="f_contact_name">Contact name</label><input id="f_contact_name" autocomplete="off"></div>
+      <div><label for="f_first_name">First name</label><input id="f_first_name" autocomplete="off" autocapitalize="words"></div>
+      <div><label for="f_last_name">Last name</label><input id="f_last_name" autocomplete="off" autocapitalize="words"></div>
+      <div><label for="f_goes_by">Goes by</label><input id="f_goes_by" autocomplete="off" placeholder="Nickname or what the crew calls him"></div>
       <div><label for="f_company">Company</label><input id="f_company" autocomplete="off"></div>
       <div><label for="f_phone">Phone</label><input id="f_phone" type="tel" autocomplete="off"></div>
       <div><label for="f_email">Email</label><input id="f_email" type="email" autocomplete="off"></div>
@@ -139,6 +152,7 @@
         <div class="trade-picks" id="tradePicks"></div>
       </div>
       <div><label for="f_based_in">Based in</label><input id="f_based_in" list="cityList" autocomplete="off"></div>
+      <div><label for="f_work_areas">Cities they work</label><input id="f_work_areas" autocomplete="off" placeholder="Columbus, Dayton, Springfield"></div>
       <div><label for="f_travel">Willing to travel?</label><select id="f_travel"></select></div>
       <div><label for="f_contacted">Contacted?</label><select id="f_contacted"></select></div>
       <div><label for="f_insured">LLC, insurance &amp; liability?</label><select id="f_insured"></select></div>
@@ -223,6 +237,8 @@ let editing = null;       // row being edited, or null for a new one
 let editTrades = [];
 let editSource = 'hub';
 let bulkContacts = [];
+let showThin = false;   // entries missing a name or a phone/email are hidden until asked for
+let editMondayId = '';  // set when "Fill in" starts from a Monday sub
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -251,7 +267,9 @@ function knownTrades() {
 
 function knownCities() {
   const set = {};
-  allRows().forEach(r => { const c = (r.based_in || '').trim(); if (c) set[c.toLowerCase()] = set[c.toLowerCase()] || c; });
+  allRows().forEach(r => [r.based_in].concat(r.work_areas || []).forEach(x => {
+    const c = (x || '').trim(); if (c) set[c.toLowerCase()] = set[c.toLowerCase()] || c;
+  }));
   return Object.values(set).sort((a, b) => a.localeCompare(b));
 }
 
@@ -280,23 +298,32 @@ function buildFilters() {
 }
 
 function haystack(r) {
-  return [r.contact_name, r.company, r.email, r.phone, phoneHref(r.phone), r.based_in, r.notes,
+  return [r.contact_name, r.goes_by, r.company, r.monday_name, r.email, r.phone, phoneHref(r.phone),
+          r.based_in, (r.work_areas || []).join(' '), r.notes,
           (r.trades || []).join(' '), r.monday_group].filter(Boolean).join(' ').toLowerCase();
 }
+
+function isThin(r) { return (r.missing || []).length > 0; }
+
+function toggleThin() { showThin = !showThin; render(); }
 
 function render() {
   const q = document.getElementById('q').value.trim().toLowerCase();
   const terms = q ? q.split(/\s+/) : [];
   const city = document.getElementById('city').value.toLowerCase();
   const show = document.getElementById('show').value;
-  const list = allRows().filter(r => {
+  const matched = allRows().filter(r => {
     if (show === 'ours' && r.kind !== 'ours') return false;
     if (show === 'monday' && r.kind !== 'monday') return false;
     if (tradeFilter && !(r.trades || []).includes(tradeFilter)) return false;
-    if (city && (r.based_in || '').trim().toLowerCase() !== city) return false;
+    if (city && ![r.based_in].concat(r.work_areas || []).some(x => (x || '').trim().toLowerCase() === city)) return false;
     const h = haystack(r);
     return terms.every(t => h.includes(t));
   });
+  // Entries with no name or no way to reach them are hidden until asked for
+  // (Thomas, 2026-12-04). They are not deleted, and "Fill in" fixes them.
+  const thin = matched.filter(isThin);
+  const list = showThin ? matched : matched.filter(r => !isThin(r));
   const box = document.getElementById('cards');
   box.innerHTML = '';
   const ours = list.filter(r => r.kind === 'ours');
@@ -310,37 +337,67 @@ function render() {
     mon.forEach(r => box.appendChild(card(r)));
   }
   if (!list.length) {
-    box.appendChild(el('div', 'empty', (DATA.rows || []).length || (DATA.monday || []).length
-      ? 'Nobody matches. Try another trade or clear the search.'
-      : 'No contractors yet. Add one, add from your phone, or import the spreadsheet.'));
+    box.appendChild(el('div', 'empty', matched.length
+      ? 'Everyone who matches is missing a name or a phone/email. Use "Show" above to see them.'
+      : ((DATA.rows || []).length || (DATA.monday || []).length
+        ? 'Nobody matches. Try another trade or clear the search.'
+        : 'No contractors yet. Add one, add from your phone, or import the spreadsheet.')));
   }
-  const total = (DATA.rows || []).length + (DATA.monday || []).length;
-  let line = list.length + ' of ' + total + ' shown';
+  let line = list.length + (list.length === 1 ? ' contact' : ' contacts');
   if (tradeFilter) line += ' · ' + tradeFilter;
   document.getElementById('countLine').textContent = line;
+  const tog = document.getElementById('thinToggle');
+  tog.style.display = thin.length ? '' : 'none';
+  tog.textContent = showThin
+    ? 'Hide the ' + thin.length + ' missing info'
+    : 'Show ' + thin.length + ' missing info';
+
+  // Save all: every shown contact that has a phone or an email, in one file.
+  const savable = list.filter(r => r.phone || r.email);
+  const save = document.getElementById('saveAll');
+  save.style.display = savable.length > 1 ? '' : 'none';
+  const hubIds = savable.filter(r => r.kind === 'ours').map(r => r.id);
+  const monIds = savable.filter(r => r.kind === 'monday').map(r => r.monday_item_id);
+  save.href = '/contractors/contacts.vcf?ids=' + hubIds.join(',') + '&monday=' + monIds.join(',');
+  save.textContent = '＋ Save all ' + savable.length + ' to iPhone';
+
   if (DATA.monday_error) showMsg('msg', 'info', DATA.monday_error);
   if (DATA.db_error) showMsg('msg', 'err', 'The Hub database is not answering, so the list is empty. Try again in a minute.');
+}
+
+function displayName(r) {
+  return [r.first_name, r.last_name].filter(Boolean).join(' ') || r.contact_name || r.goes_by || '';
 }
 
 function tag(text, cls) { return el('span', 'tag' + (cls ? ' ' + cls : ''), text); }
 
 function card(r) {
-  const c = el('div', 'card' + (r.kind === 'monday' ? ' monday' : ''));
-  c.appendChild(el('div', 'co', r.company || r.contact_name));
-  if (r.company && r.contact_name) c.appendChild(el('div', 'who', r.contact_name));
+  const c = el('div', 'card' + (r.kind === 'monday' ? ' monday' : '') + (isThin(r) ? ' thin' : ''));
+  // The person leads; the company sits under them. A row with no person
+  // shows the company (or the Monday item name) on top instead.
+  const person = displayName(r);
+  const head = el('div', 'co', person || r.company || r.monday_name || 'Unnamed');
+  if (r.goes_by && (r.first_name || r.last_name) && r.goes_by.toLowerCase() !== (r.first_name || '').toLowerCase()) {
+    head.appendChild(el('span', 'nick', ' · goes by ' + r.goes_by));
+  }
+  c.appendChild(head);
+  if (person && r.company) c.appendChild(el('div', 'who', r.company));
   const reach = el('div', 'reach');
   const bits = [];
   if (r.phone) { const a = el('a', null, r.phone); a.href = 'tel:' + phoneHref(r.phone); bits.push(a); }
   if (r.email) { const a = el('a', null, r.email); a.href = 'mailto:' + r.email; bits.push(a); }
-  if (r.based_in) bits.push(document.createTextNode(r.based_in));
   bits.forEach((b, i) => { if (i) reach.appendChild(document.createTextNode(' · ')); reach.appendChild(b); });
   if (bits.length) c.appendChild(reach);
+  const places = (r.work_areas || []).slice();
+  if (r.based_in && !places.some(x => x.toLowerCase() === r.based_in.toLowerCase())) places.unshift(r.based_in);
+  if (places.length) c.appendChild(el('div', 'areas', 'Works in ' + places.join(', ')));
   if ((r.trades || []).length) {
     const p = el('div', 'pills');
     r.trades.forEach(t => p.appendChild(el('span', 'pill', t)));
     c.appendChild(p);
   }
   const tags = el('div', 'tags');
+  (r.missing || []).forEach(m => tags.appendChild(tag('No ' + m, 'missing')));
   if (r.kind === 'monday') {
     tags.appendChild(tag('Monday · ' + r.monday_group, 'monday'));
   } else {
@@ -379,7 +436,13 @@ function card(r) {
     const text = el('a', null, 'Text'); text.href = 'sms:' + phoneHref(r.phone); act.appendChild(text);
   }
   if (r.kind === 'monday') {
-    const m = el('a', null, 'Open in Monday ↗'); m.href = r.monday_url; m.target = '_blank'; m.rel = 'noopener';
+    // Monday is read-only here. "Fill in" makes a Hub row tied to this item,
+    // started from what Monday has, and from then on that row is the one shown.
+    const f = el('button', null, isThin(r) ? 'Fill in' : 'Add details');
+    f.type = 'button';
+    f.onclick = () => openEditor(null, mondayPrefill(r), 'monday');
+    act.appendChild(f);
+    const m = el('a', null, 'Monday ↗'); m.href = r.monday_url; m.target = '_blank'; m.rel = 'noopener';
     act.appendChild(m);
   } else {
     const e = el('button', null, 'Edit'); e.type = 'button'; e.onclick = () => openEditor(r);
@@ -431,14 +494,30 @@ function addTypedTrade() {
   drawTradePicks();
 }
 
+function mondayPrefill(m) {
+  return {
+    first_name: m.first_name, last_name: m.last_name, goes_by: m.goes_by,
+    company: m.company || m.monday_name, phone: m.phone, email: m.email,
+    trades: m.trades, work_areas: m.work_areas, based_in: m.based_in,
+    monday_item_id: m.monday_item_id,
+    in_system: m.monday_group === 'Sub contractors - Compliant' ? 'yes' : '',
+  };
+}
+
 function openEditor(r, prefill, source) {
   editing = r;
   editSource = source || 'hub';
   const v = Object.assign({}, r || {}, prefill || {});
-  document.getElementById('editTitle').textContent = r ? 'Edit ' + (r.company || r.contact_name) : (source === 'phone' ? 'Add from your phone' : 'Add contractor');
-  ['contact_name', 'company', 'phone', 'email', 'based_in', 'min_pay', 'notes'].forEach(f => {
+  const titles = {phone: 'Add from your phone', monday: 'Fill in ' + ((prefill || {}).company || 'Monday sub')};
+  document.getElementById('editTitle').textContent = r ? 'Edit ' + (displayName(r) || r.company) : (titles[source] || 'Add contractor');
+  if (!v.first_name && !v.last_name && v.contact_name) {
+    const w = v.contact_name.trim().split(/\s+/);
+    v.first_name = w[0]; v.last_name = w.slice(1).join(' ');
+  }
+  ['first_name', 'last_name', 'goes_by', 'company', 'phone', 'email', 'based_in', 'min_pay', 'notes'].forEach(f => {
     document.getElementById('f_' + f).value = v[f] || '';
   });
+  document.getElementById('f_work_areas').value = (v.work_areas || []).join(', ');
   Object.keys(CHOICES).forEach(f => fillSelect('f_' + f, f, v[f]));
   editTrades = (v.trades || []).slice();
   document.getElementById('f_trade_input').value = '';
@@ -458,7 +537,11 @@ function openEditor(r, prefill, source) {
     (r.updated_by_name && r.updated_by !== r.created_by ? ' · last edited by ' + r.updated_by_name : '')) : '';
   showMsg('editMsg', '', '');
   document.getElementById('editModal').classList.add('active');
-  if (!r) setTimeout(() => document.getElementById(prefill ? 'f_trade_input' : 'f_contact_name').focus(), 50);
+  if (!r) {
+    // Start where the gap is: the name if there is none, else the phone.
+    const first = !v.first_name && !v.last_name ? 'f_first_name' : (!v.phone ? 'f_phone' : 'f_trade_input');
+    setTimeout(() => document.getElementById(first).focus(), 50);
+  }
 }
 
 function closeModal(id) { document.getElementById(id).classList.remove('active'); }
@@ -466,7 +549,8 @@ function closeModal(id) { document.getElementById(id).classList.remove('active')
 function formValues() {
   addTypedTrade();
   const out = {trades: editTrades.slice()};
-  ['contact_name', 'company', 'phone', 'email', 'based_in', 'min_pay', 'notes', 'monday_item_id'].forEach(f => {
+  ['first_name', 'last_name', 'goes_by', 'company', 'phone', 'email', 'based_in', 'min_pay', 'notes',
+   'monday_item_id', 'work_areas'].forEach(f => {
     out[f] = document.getElementById('f_' + f).value.trim();
   });
   Object.keys(CHOICES).forEach(f => out[f] = document.getElementById('f_' + f).value);
@@ -491,14 +575,19 @@ async function reload() {
 
 async function saveCurrent() {
   const body = formValues();
-  if (!body.contact_name && !body.company) { showMsg('editMsg', 'err', 'Add a name or a company.'); return; }
+  if (!body.first_name && !body.last_name && !body.goes_by && !body.company) {
+    showMsg('editMsg', 'err', 'Add a name or a company.'); return;
+  }
   const btn = document.getElementById('saveBtn');
   btn.disabled = true;
   try {
     if (editing) await postJSON('/api/contractors/' + editing.id, body);
     else await postJSON('/api/contractors', Object.assign(body, {source: editSource}));
     closeModal('editModal');
-    showMsg('msg', 'ok', (editing ? 'Saved ' : 'Added ') + (body.company || body.contact_name) + '.');
+    const who = [body.first_name, body.last_name].filter(Boolean).join(' ') || body.goes_by || body.company;
+    let note = (editing ? 'Saved ' : 'Added ') + who + '.';
+    if (!body.phone && !body.email) note += ' It stays under "missing info" until it has a phone or email.';
+    showMsg('msg', 'ok', note);
     await reload();
   } catch (e) {
     showMsg('editMsg', 'err', e.message);
@@ -507,7 +596,7 @@ async function saveCurrent() {
 
 async function archiveCurrent() {
   if (!editing) return;
-  const name = editing.company || editing.contact_name;
+  const name = displayName(editing) || editing.company;
   if (!confirm('Remove ' + name + ' from the list? The row stays in the Hub, but this page cannot bring it back.')) return;
   try {
     await postJSON('/api/contractors/' + editing.id + '/archive', {});
@@ -527,7 +616,7 @@ async function addFromPhone() {
       if (!picked || !picked.length) return;
       const p = picked[0];
       openEditor(null, {
-        contact_name: (p.name || [])[0] || '',
+        contact_name: (p.name || [])[0] || '',  // split into first / last by openEditor
         phone: (p.tel || [])[0] || '',
         email: (p.email || [])[0] || '',
       }, 'phone');
@@ -554,7 +643,7 @@ async function readCard(input) {
     const list = document.getElementById('bulkList');
     list.innerHTML = '';
     cs.forEach(c => list.appendChild(el('div', null,
-      [c.contact_name, c.company, c.phone].filter(Boolean).join(' · '))));
+      [c.contact_name || c.goes_by, c.company, c.phone].filter(Boolean).join(' · '))));
     document.getElementById('bulkTitle').textContent = 'Add these ' + cs.length + ' contacts?';
     document.getElementById('bulkTrades').value = '';
     showMsg('bulkMsg', '', '');
