@@ -478,14 +478,49 @@ def parse_home_depot(text):
                 current['unit_list'] = current['unit_list'] or paid
             continue
         if re.match(r'DISCOUNT|SPECIAL BUY|NOT VALID', s, re.I):
+            # "$21.78 OFF EACH" is the discount on this item. SPECIAL BUY is a
+            # one-time deal. A plain discount may be the Pro account price,
+            # which only counts as the next price once it shows up again.
+            dm = re.search(r'\$([\d,]+\.\d{2})\s+OFF\s+EACH', s, re.I)
+            if dm and current is not None:
+                current['discount_each'] = money(dm.group(1))
+                if current.get('price_type') != PRICE_SPECIAL:
+                    current['price_type'] = PRICE_SALE
+            if current is not None and re.search(r'SPECIAL\s+BUY', s, re.I):
+                current['price_type'] = PRICE_SPECIAL
             continue
         # Description that wrapped: plain words in the description column.
         if not _MONEY_RE.search(s) and len(s) < 90 and raw.startswith(' ' * 3):
             if not re.match(r'(Merchants Metals|Special Order|Regular Products|Model #)', s):
                 current['description'] = f"{current['description']} {s}".strip()
     for ln in doc['lines']:
+        each = ln.pop('discount_each', None)
+        qty = ln.get('qty')
+        lst = ln.get('unit_list')
+        if each is not None and qty:
+            gross = (each * abs(qty)).quantize(Decimal('0.01'))
+            ln['discount'] = -gross
+            if lst:
+                ln['discount_pct'] = (each / lst * Decimal('100')).quantize(Decimal('0.01'))
+            # The row subtotal is sometimes the shelf total, with the paid
+            # price printed underneath. When it still equals list times qty,
+            # the discount has not been taken out of the line yet.
+            if ln.get('line_total') is not None and lst is not None:
+                list_ext = (lst * abs(qty)).quantize(Decimal('0.01'))
+                if ln['line_total'] == list_ext:
+                    ln['line_total'] = (ln['line_total'] - gross).quantize(Decimal('0.01'))
+        ln.setdefault('price_type', PRICE_LIST)
+        ln.setdefault('discount', None)
+        ln.setdefault('discount_pct', None)
         ln['unit_paid'] = unit_paid(ln['line_total'], ln['qty'], ln['unit_list'])
         ln['item_key'] = home_depot_item_key(ln)
+    # The ticket "Discounts" line is the same money as the per-item discounts.
+    # When the ticket line is missing, use the item discounts so the total
+    # check does not call a special a mismatch.
+    if doc.get('discounts') is None:
+        line_disc = sum((ln.get('discount') or Decimal('0')) for ln in doc['lines'])
+        if line_disc:
+            doc['discounts'] = line_disc
     _check_total(doc)
     return [doc]
 

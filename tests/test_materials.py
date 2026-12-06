@@ -173,6 +173,32 @@ def test_home_depot_receipt():
     assert fence['unit_paid'] == Decimal('195.9800')
     # Shared special-order SKU: the model tells the parts apart.
     assert fence['item_key'] == 'HD:1001266520:57710044'
+    # The $21.78 off each is kept, separate from the $195.98 we paid.
+    assert fence['price_type'] == 'sale'
+    assert fence['discount'] == Decimal('-130.68')
+    assert fence['discount_pct'] == Decimal('10.00')
+    assert bucket['price_type'] == 'list'
+    assert not doc['notes'], doc['notes']
+
+
+def test_home_depot_special_buy_is_not_the_shelf_price():
+    text = """\
+         Customer Receipt
+         7/17/2026, 11:40 AM EDT                                                  Store # 3857          Location 345 N EXAMPLE PIKE, DAYTON, OH 45449
+Order # H3857-1
+PO / Job Name 460617
+01   WIDGET                                                                MODEL99              55555                $10.00 / each          1        $10.00
+     SPECIAL BUY
+     DISCOUNT $2.00 OFF EACH
+                                                                                                                           $8.00 / each
+                                                                                                             Subtotal                            $10.00
+"""
+    (doc,) = rp.parse(text)
+    (line,) = doc['lines']
+    assert line['price_type'] == 'special'
+    assert line['unit_list'] == Decimal('10.00')
+    assert line['unit_paid'] == Decimal('8.0000')
+    assert line['discount'] == Decimal('-2.00')
     assert not doc['notes'], doc['notes']
 
 
@@ -290,6 +316,33 @@ def test_cheaper_elsewhere():
     c = m.cheaper_elsewhere(Decimal('22.00'), 10, others)
     assert c['other_price'] == 18.0 and c['other_store'] == '#2009 Fort Wayne IN'
     assert m.cheaper_elsewhere(Decimal('19.00'), 10, others) is None   # only 5% more
+
+
+def test_plan_price_skips_a_one_time_special_and_keeps_a_repeated_discount():
+    special = {'supplier': 'Home Depot', 'store': '#3857 Dayton OH', 'doc_date': date(2026, 12, 1),
+               'price_type': 'special', 'unit_list': Decimal('10.00'), 'unit_paid': Decimal('8.00'),
+               'discount_pct': Decimal('20.00')}
+    price, basis = m.plan_unit(special, [special])
+    assert price == Decimal('10.00') and basis == 'special'
+    assert 'special' in m.plan_note(basis, price, special['unit_paid'], special['unit_list'],
+                                    special['discount_pct'], 1).lower()
+
+    once = {'supplier': 'Home Depot', 'store': '#3857 Dayton OH', 'doc_date': date(2026, 12, 1),
+            'price_type': 'sale', 'unit_list': Decimal('217.76'), 'unit_paid': Decimal('195.98'),
+            'discount_pct': Decimal('10.00')}
+    price, basis = m.plan_unit(once, [once])
+    assert price == Decimal('217.76') and basis == 'sale'
+
+    older = dict(once, doc_date=date(2026, 11, 1))
+    price, basis = m.plan_unit(once, [once, older])
+    assert price == Decimal('195.98') and basis == 'standing'
+    note = m.plan_note(basis, price, once['unit_paid'], once['unit_list'], once['discount_pct'], 2)
+    assert '2 buys' in note and '$195.98' in note
+
+    # A repeated job special is still not the price to plan on.
+    again = dict(special, doc_date=date(2026, 11, 1))
+    price, basis = m.plan_unit(special, [special, again])
+    assert price == Decimal('10.00') and basis == 'special'
 
 
 def test_suggested_and_new_supplier():

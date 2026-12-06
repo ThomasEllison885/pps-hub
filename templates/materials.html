@@ -76,6 +76,12 @@
   .ctrl .gap { margin-left:10px; }
   .tag { font-size:11px; padding:1px 7px; border-radius:999px; background:var(--light-bg); color:var(--dark-blue); flex:none; }
   .note { font-size:12.5px; color:#8a5a00; background:var(--amber-light); padding:4px 8px; border-radius:var(--radius-sm); margin-top:4px; }
+  details.why { margin-top:2px; font-weight:400; }
+  details.why > summary { cursor:pointer; color:var(--dark-blue); font-size:12px; font-weight:600; display:inline; }
+  details.why > summary::after { content:' ▸'; font-weight:400; color:var(--gray-mid); }
+  details.why[open] > summary::after { content:' ▾'; }
+  details.why > div { margin-top:4px; font-size:12.5px; color:var(--gray-mid); font-weight:400; max-width:320px; white-space:normal; line-height:1.4; }
+  td.num details.why { text-align:right; }
   .det { padding:4px 14px 12px 44px; font-size:13px; display:flex; flex-direction:column; gap:6px; }
   .det .links { display:flex; gap:14px; font-size:12.5px; }
   .estrow { display:flex; gap:12px; align-items:baseline; padding:11px 14px; border-bottom:1px solid #EEF2F6; text-decoration:none; color:inherit; font-size:14px; }
@@ -393,7 +399,7 @@
 
   {# ── Estimates ── #}
   {% if view == 'estimates' %}
-    <p class="muted">Build a material list for a new job. Pick items we have bought before and the Hub fills in today's best price and where to buy it (sale prices count at regular price). Type anything else in with your own price.</p>
+    <p class="muted">Build a material list for a new job. Pick items we have bought and the Hub fills in a price and where to buy it. Click “Why” on a line to see how that price was chosen.</p>
     <div class="card" style="margin:0 0 14px;">
       <h3>New estimate</h3>
       <div class="form-row">
@@ -465,7 +471,12 @@
         <td class="num"><input class="cell" value="{% if ln.price is not none %}{{ '%.2f'|format(ln.price|float) }}{% endif %}" placeholder="{% if ln.best %}{{ '%.2f'|format(ln.best.price|float) }}{% else %}price{% endif %}" inputmode="decimal" onchange="saveLine({{ ln.id }}, {price: this.value})" title="Leave empty to use the best price">
           {% if ln.price is not none and ln.best %}<div class="muted">best {{ money(ln.best.price) }}</div>{% endif %}</td>
         <td class="num">{{ money(ln.amount) }}</td>
-        <td>{{ ln.place }}{% if ln.price_from in ('quote','published') %}<div class="muted">{{ 'Quote' if ln.price_from == 'quote' else 'Published price' }}</div>{% elif ln.best and ln.price is none %}<div class="muted">paid {{ ln.best.date|et }}</div>{% endif %}</td>
+        <td>{{ ln.place }}
+          {% if ln.price_from in ('quote','published') %}<div class="muted">{{ 'Quote' if ln.price_from == 'quote' else 'Published price' }}</div>
+          {% elif ln.best and ln.price is none and ln.best.note %}
+          <details class="why"><summary>Why</summary><div>{{ ln.best.note }}</div></details>
+          {% elif ln.best and ln.price is none %}<div class="muted">{{ ln.best.date|et }}</div>{% endif %}
+        </td>
         <td class="noprint"><button class="smallbtn" onclick="saveLine({{ ln.id }}, {delete: true})">Remove</button></td>
       </tr>
       {% endfor %}
@@ -494,7 +505,9 @@
         {% if current %}
           <div class="big">{{ money(current.price) }}</div>
           <div>{{ current.supplier }} {{ current.store }}</div>
-          <div class="muted">What we last paid there, {{ current.doc_date|et }}. Lowest of the stores we bought this from in the last year.</div>
+          <details class="why"><summary>Why this price</summary>
+            <div>{% if current.note %}{{ current.note }}{% else %}Last paid {{ current.doc_date|et }}. Lowest recent price among the stores we buy this from.{% endif %}</div>
+          </details>
         {% else %}<div class="muted">We have not bought this in the last year.</div>{% endif %}
       </div>
       <div class="card">
@@ -534,7 +547,9 @@
         <td>{{ h.supplier }} {{ h.store }}<div class="muted">{{ h.doc_number }}</div></td>
         <td>{% if h.job_name %}<a href="/materials?view=job&id={{ h.job_id }}">{{ h.job_name }}</a>{% else %}<span class="muted">PO {{ h.po_raw or 'blank' }}</span>{% endif %}</td>
         <td class="num">{{ qtyf(h.qty) }}</td>
-        <td class="num"><strong>{{ money(h.unit_paid) }}</strong></td>
+        <td class="num"><strong>{{ money(h.unit_paid) }}</strong>
+          {% if h.discount_label %}<details class="why"><summary>{{ h.discount_label }}</summary><div>List price {{ money(h.unit_list) }}. Paid {{ money(h.unit_paid) }}.</div></details>{% endif %}
+        </td>
         <td class="num muted">{{ money(h.unit_list) }}</td>
       </tr>
       {% endfor %}

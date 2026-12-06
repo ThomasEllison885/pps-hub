@@ -114,8 +114,10 @@ KIND_ELSEWHERE = 'cheaper_elsewhere'
 KIND_SPECIAL_MISSING = 'special_missing'
 # Bump when the parser learns something old rows lack; the next sync then
 # clears documents and flags and reads the mail again. 2: price books and
-# list / sale / special pricing per line.
-PARSE_VERSION = 2
+# list / sale / special pricing per line. 3: Home Depot per-item discounts
+# (a plain "$ off each" versus SPECIAL BUY), so old receipts can advise
+# the next purchase.
+PARSE_VERSION = 3
 ALERT_LABELS = {
     KIND_PRICE_JUMP: 'Price went up',
     KIND_ELSEWHERE: 'Cheaper at another store',
@@ -395,11 +397,13 @@ def suggest_suppliers(history, quotes, today=None):
     """Suggested supplier (one we buy from) and suggested new supplier.
 
     ``history``: purchases of one item, each with supplier, store, doc_date,
-    unit_paid. ``quotes``: supplier prices someone entered (a quote or a
+    unit_paid, and when the receipt had it, unit_list, price_type and
+    discount_pct. ``quotes``: supplier prices someone entered (a quote or a
     published price), each with supplier, price, source, entered_at.
 
-    Suggested supplier = the store whose most recent price in the last year
-    is lowest; its anticipated price is that price. Suggested new supplier =
+    Suggested supplier = the store whose planned next price is lowest. That
+    price is what we last paid, except a one-time sale or a special, which
+    plans on the list price (see ``plan_unit``). Suggested new supplier =
     the lowest entered price from a supplier we have not bought this item
     from. With none entered, the page says to request a quote.
     """
@@ -416,8 +420,15 @@ def suggest_suppliers(history, quotes, today=None):
             continue
         place = (h.get('supplier') or '', h.get('store') or '')
         if place not in latest or d > latest[place]['doc_date']:
+            price, basis = plan_unit(h, history)
+            if price is None:
+                continue
             latest[place] = {'supplier': place[0], 'store': place[1], 'doc_date': d,
-                             'price': Decimal(h['unit_paid'])}
+                             'price': price, 'basis': basis, 'paid': h.get('unit_paid'),
+                             'list': h.get('unit_list'), 'off_pct': off_pct(h),
+                             'held': discount_held(history, h)}
+    for v in latest.values():
+        v['note'] = plan_note(v['basis'], v['price'], v['paid'], v['list'], v['off_pct'], v['held'])
     current = None
     for v in latest.values():
         if current is None or v['price'] < current['price']:
@@ -743,6 +754,94 @@ def compare_price(row):
     if row.get('price_type') == 'sale' and row.get('unit_list') is not None:
         return row['unit_list']
     return row.get('unit_paid')
+
+
+def off_pct(row):
+    """Percent off list on this line, from the receipt or from the two prices."""
+    if row.get('discount_pct') is not None:
+        return Decimal(row['discount_pct'])
+    lst, paid = row.get('unit_list'), row.get('unit_paid')
+    if lst in (None, 0) or paid is None:
+        return None
+    lst = Decimal(lst)
+    if lst <= 0:
+        return None
+    return ((lst - Decimal(paid)) / lst * Decimal('100')).quantize(Decimal('0.01'))
+
+
+def discount_held(history, row):
+    """How many buys at this store, including this one, carried about the same sale percent."""
+    if row.get('price_type') != 'sale':
+        return 0
+    pct = off_pct(row)
+    if pct is None:
+        return 0
+    place = (row.get('supplier') or '', row.get('store') or '')
+    n = 0
+    for other in history:
+        if (other.get('supplier') or '', other.get('store') or '') != place:
+            continue
+        if other.get('price_type') != 'sale':
+            continue
+        got = off_pct(other)
+        if got is not None and abs(got - pct) <= Decimal('1.5'):
+            n += 1
+    return n
+
+
+def plan_unit(row, history):
+    """Price to plan on next time, and why.
+
+    A one-time sale or a special is not the next price: plan on list. A sale
+    percent that has already shown up on another buy at that store is the
+    price to plan on. A special is never the planned price, even when it
+    repeats, because a job price or a Special Buy may not be offered again.
+    """
+    paid, lst = row.get('unit_paid'), row.get('unit_list')
+    kind = row.get('price_type') or 'list'
+    if kind == 'special' and lst is not None:
+        return Decimal(lst), 'special'
+    if kind == 'sale' and lst is not None:
+        if paid is not None and discount_held(history, row) >= 2:
+            return Decimal(paid), 'standing'
+        return Decimal(lst), 'sale'
+    if paid is None and lst is None:
+        return None, 'paid'
+    if paid is None:
+        return Decimal(lst), 'paid'
+    return Decimal(paid), 'paid'
+
+
+def _dollars(amount):
+    return f"${Decimal(amount):,.2f}"
+
+
+def plan_note(basis, price, paid, lst, pct, times):
+    """One sentence for the item page and an estimate line. Empty when the last price is the plan."""
+    if basis == 'special' and paid is not None and lst is not None:
+        return (f"Last buy was a special at {_dollars(paid)}, against {_dollars(lst)} list. "
+                f"Plan on {_dollars(price)} unless they offer the special again.")
+    if basis == 'sale' and paid is not None:
+        off = f"{Decimal(pct):.0f}% off, " if pct is not None else ''
+        return (f"Last buy was a discount ({off}paid {_dollars(paid)}). "
+                f"Plan on {_dollars(price)} unless that discount is offered again.")
+    if basis == 'standing' and pct is not None:
+        return (f"This {Decimal(pct):.0f}% discount has been on {times} buys at this store. "
+                f"Plan on {_dollars(price)}.")
+    return ''
+
+
+def discount_label(row):
+    """One or two words for a past buy. The dollars stay behind the click."""
+    kind = row.get('price_type') or 'list'
+    if kind == 'list':
+        return ''
+    pct = off_pct(row)
+    if kind == 'special':
+        return 'Special'
+    if pct is not None:
+        return f"{pct:.0f}% off"
+    return 'Discount'
 
 
 def book_price(row):
@@ -1186,6 +1285,7 @@ def item_detail(conn, item_key):
         ORDER BY d.doc_date DESC, l.id DESC''', (item_key,))
     for h in history:
         h['store'] = store_label(h)
+        h['discount_label'] = discount_label(h)
     quotes = _q(conn, '''SELECT * FROM materials_supplier_prices WHERE item_key = %s AND NOT archived
                          ORDER BY entered_at DESC''', (item_key,))
     current, new = suggest_suppliers(history, quotes)
@@ -1317,16 +1417,14 @@ def negotiation_csv(rows, summary, pct, supplier):
 
 def item_history(conn, item_key, days=HISTORY_DAYS):
     rows = _q(conn, '''
-        SELECT l.unit_paid, l.unit_list, l.price_type, l.description, l.size, d.doc_date, d.supplier,
-               d.store_number, d.store_location
+        SELECT l.unit_paid, l.unit_list, l.price_type, l.discount_pct, l.description, l.size,
+               d.doc_date, d.supplier, d.store_number, d.store_location
         FROM materials_lines l JOIN materials_docs d ON d.id = l.doc_id
         WHERE l.item_key = %s AND d.kind IN ('invoice','receipt') AND l.qty > 0
           AND d.doc_date >= CURRENT_DATE - %s
         ORDER BY d.doc_date DESC, l.id DESC''', (item_key, days))
     for r in rows:
         r['store'] = store_label(r)
-        # A sale is temporary: estimate at the regular price, not the sale one.
-        r['unit_paid'] = compare_price(r)
     return rows
 
 
@@ -1341,10 +1439,12 @@ def best_price(conn, item_key):
     out = None
     if current:
         out = {'price': current['price'], 'supplier': current['supplier'], 'store': current['store'],
-               'date': current['doc_date'], 'source': 'paid'}
+               'date': current['doc_date'], 'source': 'paid', 'basis': current.get('basis') or 'paid',
+               'note': current.get('note') or ''}
     if new and (out is None or Decimal(new['price']) < out['price']):
         out = {'price': Decimal(new['price']), 'supplier': new['supplier'], 'store': '',
-               'date': new.get('entered_at'), 'source': new.get('source') or 'quote'}
+               'date': new.get('entered_at'), 'source': new.get('source') or 'quote',
+               'basis': 'quote', 'note': ''}
     return out
 
 
@@ -1360,7 +1460,8 @@ def search_items(conn, query, limit=15):
         out.append({'item_key': r['item_key'], 'description': r['description'] or r['item_key'],
                     'size': r['size'] or '', 'supplier': r['supplier'] or '', 'times': r['times'],
                     'price': float(bp['price']) if bp else None,
-                    'where': f"{bp['supplier']} {bp['store']}".strip() if bp else ''})
+                    'where': f"{bp['supplier']} {bp['store']}".strip() if bp else '',
+                    'note': (bp or {}).get('note') or ''})
     return out
 
 
